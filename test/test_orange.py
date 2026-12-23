@@ -38,3 +38,21 @@ class OrangeTests(unittest.TestCase):
                                 'imu_filter_madgwick_node'})
         for f in ['node.py','probe.py']:
             self.assertNotIn('create_publisher',Path('path_ladrc',f).read_text())
+
+    def test_indoor_topics(self):
+        from path_ladrc.probe import probe_topics
+        indoor=probe_topics('imu','odom','j','raw',indoor=True)
+        full=probe_topics('imu','odom','j','raw')
+        self.assertEqual(set(full)-set(indoor),{'/gps_raw','/odom/UM982',
+                                                 '/odom/combine','/fusion/odom'})
+        self.assertEqual(len(indoor),6)
+        self.assertEqual(indoor['/joint_states'],'j')
+        self.assertEqual(indoor['/odom/wheel_spimu'],'odom')
+        self.assertIn('publisher_count=2',check_stream(['jsp','jsb'],3038,.01,.12,set()))
+
+    def test_local_receiver_inspection(self):
+        from inspect_um982 import evidence
+        self.assertEqual(evidence('# create_publisher(String,"/gps_raw",1)'),(False,False))
+        self.assertEqual(evidence('n.create_publisher(String,"/gps_raw",1)'),(True,True))
+        self.assertEqual(evidence('n.create_publisher(Fix,"gps/fix",1)'),(True,False))
+        self.assertEqual(evidence('n.create_subscription(String,"gps_raw",cb,1)'),(False,True))

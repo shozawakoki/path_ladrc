@@ -82,3 +82,29 @@ ros2 service call /path_ladrc/finish std_srvs/srv/Trigger '{}'
 ```
 
 追加ログは imu.csv、odom.csv、wheel_imu.csv、combine.csv、gga.csv。GGAは受信時刻、パース成否、fix、衛星数、HDOPのみ。samples.csv は直近のGGAと経過時間を記録し、GNSSの個々の観測との厳密な同期は保証しない。fix=0 は無効、-1 は解析失敗。受信品質による採否は別途決める。配信途絶・重複を監視し、異常時には記録・演算を終了する。実機の駆動停止機能ではない。座標を含むCSVと現機設定は公開Gitに追加しない。
+
+## 6. GNSSを起動しない屋内試験
+
+```bash
+cd ~/ladrc_ws/src/path_ladrc
+git pull --ff-only
+bash build_humble.sh
+source ~/ladrc_ws/install/local_setup.bash
+ros2 run path_ladrc orange_probe --indoor --seconds 15
+ros2 topic info -v /joint_states
+ros2 param get /wheel_spimu_odom scale_factor
+```
+
+既に安全に動作しているROSグラフを対象にする。確認のために駆動開始する必要はない。屋内診断は /joint_states、/odom、SPRESENSEの3段、/odom/wheel_spimu の6トピックを検査する。/gps_raw、/odom/UM982、/odom/combine、/fusion/odom は未評価。診断専用の切替で、manual、shadow や実機出力の条件は変えない。通常モードは引き続き10トピックを検査する。終了時の鮮度に加えて、試験中に受信間隔が暫定閾値を超えた場合も gap_over_limit になる。
+
+ZLAC側の joint_state_broadcaster のみが /joint_states を配信する構成を確認する。joint_state_publisher が同時に見える場合は、次回の停止状態で起動構成を整理する。orange_robot.launch.xml 全体をCAN系と同時起動せず、必要なIMU部分だけを上記のセンサー用launchで起動する。robot_state_publisher は joint_state_publisher とは別のノード。
+
+### 受信プログラムの現機版照合
+
+普段 examples/log_position.py を実行するディレクトリで次を実行する。受信機を開かず、ソースを実行せず、ファイル本文・接続先・認証情報・座標を出力しない。
+
+```bash
+python3 ~/ladrc_ws/src/path_ladrc/inspect_um982.py .
+```
+
+[上流の記録例](https://github.com/t-nakabayashi/UM982-RTK-GPS-Library/blob/e52398145123d87764303d63f09864e314ff6b46/examples/log_position.py) と [受信クライアント](https://github.com/t-nakabayashi/UM982-RTK-GPS-Library/blob/e52398145123d87764303d63f09864e314ff6b46/um982/client.py) では /gps_raw の発行は確認できない。[別ブランチのROSノード](https://github.com/t-nakabayashi/UM982-RTK-GPS-Library/blob/bd6294e6d19895108b3e844353d79e3dc3a72d5f/um982_ros/um982_ros/um982_node.py) も型と出力が異なる。Orangeの変換ノードは HDT: ... GGA: ... 形式の std_msgs/msg/String を期待する。現機独自の変更、別ノード、リマップを確認する。静的検査だけでは実際の配信を確定できない。屋外で通常の受信系が動作しているときは ros2 topic info -v /gps_raw で照合する。異なる2プログラムで同じシリアルポートを開かない。

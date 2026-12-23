@@ -8,6 +8,16 @@ from .orange import check_stream, gga_quality
 from .core import wheels
 
 
+def probe_topics(imu,odom,joint,raw,indoor=False):
+    topics={'/joint_states':joint,'/odom':odom,'/imu/spresense':imu,
+            '/imu/spresense/madgwick':imu,'/imu/spresense/inityaw':imu,
+            '/odom/wheel_spimu':odom}
+    if not indoor:
+        topics.update({'/gps_raw':raw,'/odom/UM982':odom,
+                       '/odom/combine':odom,'/fusion/odom':odom})
+    return topics
+
+
 def main():
     import rclpy
     from rclpy.node import Node
@@ -18,13 +28,14 @@ def main():
     from tf2_msgs.msg import TFMessage
     p=argparse.ArgumentParser()
     p.add_argument('--seconds',type=float,default=15.)
+    p.add_argument('--indoor',action='store_true',
+                   help='Check wheel and IMU only. Skip GNSS, combination and EKF.')
     a=p.parse_args()
     if not 2<=a.seconds<=300:
         p.error('2 to 300 seconds')
-    topics={'/joint_states':JointState,'/odom':Odometry,'/imu/spresense':Imu,
-            '/imu/spresense/madgwick':Imu,'/imu/spresense/inityaw':Imu,
-            '/odom/wheel_spimu':Odometry,'/gps_raw':String,'/odom/UM982':Odometry,
-            '/odom/combine':Odometry,'/fusion/odom':Odometry}
+    topics=probe_topics(Imu,Odometry,JointState,String,a.indoor)
+    if a.indoor:
+        print('INDOOR: wheel and IMU only. GNSS, combination and EKF not tested.')
     rclpy.init(args=[])
     n=Node('path_ladrc_probe',enable_rosout=False,start_parameter_services=False)
     counts=Counter()
@@ -99,13 +110,18 @@ def main():
             age=now-last.get(k,-math.inf)
             timeout={'/joint_states':.12,'/fusion/odom':.3}.get(k,.5)
             reason=check_stream(pubs,counts[k],age,timeout,errors[k])
+            if k=='/joint_states' and '/joint_state_publisher' in pubs:
+                reason.append('check_joint_state_publisher_source')
+            if peak_gap[k]>timeout:
+                reason.append('gap_over_limit')
             failed|=bool(reason)
             dt=last.get(k,0)-first.get(k,0)
             rate=(counts[k]-1)/dt if dt>0 else 0.
             print(f"{k} {rate:.2f} Hz  n={counts[k]} max_gap={peak_gap[k]*1000:.1f} ms "
                   f"pub={pubs} {' '.join(reason) or 'OK'}")
         print('joint names:',sorted(names),'finite effort pairs (unit unverified):',efforts)
-        print('GGA fix counts:',dict(fixes),'UM982 cov[0] (satellites):',sat)
+        if not a.indoor:
+            print('GGA fix counts:',dict(fixes),'UM982 cov[0] (satellites):',sat)
         print('odom -> base_footprint messages:',tf_hits)
         print('/tf publishers (all edges):',
               [v.node_namespace.rstrip('/')+'/'+v.node_name

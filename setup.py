@@ -1,5 +1,5 @@
 from setuptools import setup
-setup(name='path_ladrc',version='0.3.0',packages=['path_ladrc'],
+setup(name='path_ladrc',version='0.3.1',packages=['path_ladrc'],
       data_files=[('share/ament_index/resource_index/packages',['resource/path_ladrc']),
                   ('share/path_ladrc',['package.xml']),
                   ('share/path_ladrc/launch',['launch/trial.launch.py','launch/orange_sensors.launch.py']),
