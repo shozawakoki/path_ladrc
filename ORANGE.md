@@ -34,7 +34,7 @@ ros2 topic info -v /joint_states
 
 |系統|入力と出力|注意点|
 |---|---|---|
-|ZLAC|joint_state_broadcaster → /joint_states、diff_drive_controller → /odom|参考ブランチは200 Hz更新、odomは50 Hz設定。モータとオドメトリの同じlaunchを2回起動しない|
+|ZLAC|joint_state_broadcaster → /joint_states、diff_drive_controller → /odom|現機のbringup 392bc2b は200 Hz更新、odomは50 Hz設定。モータとオドメトリの同じlaunchを2回起動しない|
 |SPRESENSE|/imu/spresense → /imu/spresense/madgwick → /imu/spresense/inityaw|起動時に静止しバイアス推定と初期方位の確定を待つ|
 |wheel_spimu_odom|/odom と /imu/spresense/inityaw → /odom/wheel_spimu|IMUを受信するまで出力なし。位置積分に scale_factor が掛かる|
 |GNSS|外部受信プログラム → /gps_raw (String) → gnss_odom_publisher_ttyUSB → /odom/UM982|外部プログラムの発行有無と書式は現機確認。変換ノードはStringを購読する。シリアルを二重に開かない|
@@ -42,7 +42,7 @@ ros2 topic info -v /joint_states
 |try_navigation ekf_myself_gps|/odom/combine と /odom/UM982 → /fusion/odom|設定周期0.1秒。発行時刻と取得時刻の差は別途確認|
 |path_ladrc|/fusion/odom・/joint_states で予測、/odom/UM982 と上流各段を並行記録|EKF、GNSSとも odom 座標。原点と測位点は別途確認|
 
-[orange_robot.launch.xml](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/orange_bringup/launch/orange_robot.launch.xml) 全体には motor_driver_node、joint_state_publisher、GNSS変換も含まれる。CAN bringupとの並行起動は避ける。このXMLの combination が出すのは /odom_CLAS_movingbase であり、[odom_combination](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/orange_gnss/orange_gnss/odom_combination.py) とは別の実行物。
+[orange_robot.launch.xml](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/66ca482894593b198b597946cd4385af29f3b7b6/orange_bringup/launch/orange_robot.launch.xml) の現機版では motor_driver_node はコメントアウトされている。joint_state_publisher は有効で、joint_state_broadcaster との重複に注意する。GNSS変換も含む。このXMLの combination が出すのは /odom_CLAS_movingbase であり、[odom_combination](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/66ca482894593b198b597946cd4385af29f3b7b6/orange_gnss/orange_gnss/odom_combination.py) とは別の実行物。
 
 ## 4. 足りない系統だけを起動する場合
 
@@ -67,9 +67,9 @@ ros2 launch path_ladrc orange_sensors.launch.py ekf:=true
 
 ## 5. 校正と記録
 
-- [wheel_spimu_odom](https://github.com/shozawakoki/cxd5602pwbimu/blob/293a5031a5fbb8dd1cc13980156c3f44a282ea0e/src/processor/wheel_spimu_odom.cpp) の上流既定値は0.45。path_ladrc の専用launchでは scale_factor=1.0 を明示する。出力twistは元の速度を転記する。保存済みの直進データで、既知の標示間距離と /odom の速度積分、/odom/wheel_spimu の位置差を比較し、二重補正を避ける。
-- [GNSS変換](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/orange_gnss/orange_gnss/gnss_odom_publisher_ttyUSB.py) はGGAの数値を100で割り、位置倍率は既定1.675。入力が通常の度分形式なら100で割るだけでは十進度にならない。入力形式、既存の開始点設定、距離尺度、方位基準を標示で検証する。現行コードでは変換呼出しに角度0を渡している。アンテナ変位の明示的な補正は確認できない。child_frame_idだけで中点補正済みとは判定しない。
-- [EKF](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/try_navigation/try_navigation/ekf_myself_gps.py) は位置差のノルムで速度を計算し、GNSS使用時には1.05倍している。後退符号、初期方位、静止時の方位更新を確認する。EKFに混在する測位点が異なる場合、出力に一律のオフセットを引くだけでは補正できない。
+- [wheel_spimu_odom](https://github.com/shozawakoki/cxd5602pwbimu/blob/8723f116d35078f8441b2849e095f5f2d1a8a790/src/processor/wheel_spimu_odom.cpp) の当該コミットの既定値は1.0。提示された現機の未コミット変更では0.45、Madgwick の publish_tf は false。path_ladrc の専用launchでは scale_factor=1.0 を明示する。出力twistは元の速度を転記する。保存済みの直進データで、既知の標示間距離と /odom の速度積分、/odom/wheel_spimu の位置差を比較し、二重補正を避ける。
+- [GNSS変換](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/66ca482894593b198b597946cd4385af29f3b7b6/orange_gnss/orange_gnss/gnss_odom_publisher_ttyUSB.py) はGGAの数値を100で割り、位置倍率は既定1.675。入力が通常の度分形式なら100で割るだけでは十進度にならない。入力形式、既存の開始点設定、距離尺度、方位基準を標示で検証する。現行コードでは変換呼出しに角度0を渡している。アンテナ変位の明示的な補正は確認できない。child_frame_idだけで中点補正済みとは判定しない。
+- [EKF](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/66ca482894593b198b597946cd4385af29f3b7b6/try_navigation/try_navigation/ekf_myself_gps.py) は位置差のノルムで速度を計算し、GNSS使用時には1.05倍している。後退符号、初期方位、静止時の方位更新を確認する。EKFに混在する測位点が異なる場合、出力に一律のオフセットを引くだけでは補正できない。
 - 既存参考hardwareでは両輪とも前進正に換算済みで、effortをAとして扱うコードがある。現機で同じ版・単位・チャネル・鮮度であると確認した場合だけ current に /joint_states、current_signs に [1,1] を設定。未確認なら null のままとし、実測電流はNaNとする。
 - 基準の位置、補正、左右対応を決めたら設定をホームにコピーする。site、trial、repos、origin、ekf_offset、gps_offset、mapping_checked を設定する。mode は手動記録なら manual、出力なしなら shadow。shadow は vmax、wmax と短距離用のsideも設定。permit は false のまま。
 

@@ -1,0 +1,68 @@
+# 電流インターフェースの模擬試験（ROS 2 Humble）
+
+## 現機との対応
+
+|対象|現機の基点|今回の差分|
+|---|---|---|
+|[hardware](https://github.com/shozawakoki/zlac8015d_hardware/tree/experiment/path-ladrc-current-dry-run)|experiment/wheel-independent-command-eso @ e18b84d|別ライブラリに PathDryController と PathDrySystem を追加。既存の実機プラグインは変更なし|
+|[bringup](https://github.com/shozawakoki/zlac8015d_can_bringup/tree/experiment/path-ladrc-current-dry-run)|experiment/wheel-independent-continuous-adrc-pid @ 392bc2b|専用launch、URDF、YAML。ROSパッケージ名は zlac_can_bringup|
+|path_ladrc|main @ 1709cda|Python照合、記録、テスト、ビルド補助、現機情報の更新|
+|orange2026B / cxd5602pwbimu|66ca482 / 8723f11 と提示されたローカル差分|変更なし。実センサーは本試験の外。接続情報は [ORANGE.md](ORANGE.md)|
+
+現機の実装では [Zlac8015dSystemHardware](https://github.com/shozawakoki/zlac8015d_hardware/blob/e18b84dbbea71ed329c239723fe425bcea44fe1c/src/zlac8015d_system.cpp) が Linux SocketCAN を直接使用する。独立した zlac8015d_can は今回不要。6071h の実装は左、右の順に −1000、+1000 を乗じて丸める。6077h は左、右に −0.1、+0.1 を乗じ effort に格納する。これは現機ソース上の換算で、現物の単位や符号を保証しない。
+
+既存の diff_drive_controller は速度指令と /odom の双方を担う。模擬系では起動せず、車輪名から右、左の順に入力をそろえる。コントローラが左右の current_command_a と dry_sequence を占有し、模擬システムだけが受理する。/cmd_vel、velocity 指令、実機プラグイン、CAN、TFは使わない。計測側は /path_dry/dynamic_joint_states を読み、位置差から /path_dry/odom を生成する。制御側は内部で車輪位置を積分する。実機のEKF更新10 Hzと車輪予測200 Hzは別のPython試験で確認する。
+
+## 初回準備
+
+Ubuntu 22.04、Humble、ros2_control、ros2_controllers、control_msgs、colcon、Python 3、PyYAML、g++、git が必要。新規端末で実機側のワークスペースを読み込まず、未使用の ~/path_dry_ws を使う。既存のワークスペースで切り替えない。
+
+```bash
+mkdir -p ~/path_dry_ws/src
+git clone --single-branch -b experiment/path-ladrc-current-dry-run \
+  https://github.com/shozawakoki/path_ladrc.git ~/path_dry_ws/src/path_ladrc &&
+bash ~/path_dry_ws/src/path_ladrc/prepare_current_dry.sh
+```
+
+補助スクリプトは兄弟ディレクトリにhardwareとbringupをクローンし、コミットを確認する。単体試験、定周期と変動周期での照合、合成データの再生、colcon build、パッケージパス確認まで行う。モータやシミュレータは起動しない。依存不足の場合は下記で不足パッケージを確認してから再実行する。
+
+```bash
+source /opt/ros/humble/setup.bash
+cd ~/path_dry_ws
+rosdep check --from-paths src --ignore-src
+bash src/path_ladrc/prepare_current_dry.sh
+```
+
+## ROS模擬試験
+
+実機用のプロセスや別の模擬系が動作していないローカル専用ドメイン91を使う。既存の zlac_can_bringup.launch.py は実機用。この試験では起動しない。2端末の両方で以下を実行する。
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/path_dry_ws/install/local_setup.bash
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=91
+```
+
+端末1で記録を開始し、Waiting for simulation が出てから90秒以内に端末2を起動する。
+
+```bash
+python3 ~/path_dry_ws/src/path_ladrc/dry_monitor.py --trial 1
+```
+
+端末2で模擬直進を開始する。
+
+```bash
+ros2 launch zlac_can_bringup path_current_dry.launch.py route:=straight
+```
+
+端末1で complete、missing 0、終端姿勢が概ね (0.5, 0, 0) となることを確認する。端末2は Ctrl+C で終了。中断時は両端末を Ctrl+C で終了する。別試行は前のlaunchを完全に終了し、端末1の --trial を増やしてから端末2で route:=left または route:=right を指定する。終端は (0, 0, ±π/2) 付近。自動再始動しない。
+
+出力先は ~/ladrc_trials/synthetic/current/bench/dry_001_日時/ 。dry.csv に周期、指令番号、模擬位置・速度、目標、再計算したESO、左右の制限前後電流、照合誤差を保存する。meta.json は条件とGit版、status.json は完了状態、停止理由、ログエラー。実機解析の auto 試行に混ぜない。欠番時は missing が増え、以降の照合値を空欄とし incomplete_telemetry で終了する。端末1は記録と照合専用なので、その終了だけでは模擬ループを停止できない。
+
+## 計算と時刻
+
+- 模擬用に0.5 m直進（最大0.2 m/s）、左右90度旋回（最大0.4 rad/s）を用意した。五次軌道の時間は4.690 sと7.365 s。5 s保持後に終了する。10 mの本試験軌道と9条件の設定は変更しない。
+- 検証用プラントは車輪角加速度18 I。電流上限0.5 A、変化率2 A/s、車輪速度の異常判定32 rad/s、周期上限25 msは模擬試験用の値である。実機の定格や保護設定には使わない。
+- 各周期の read で前回受理した制限後電流を一定として車輪速度と角度を積分する。update では前後の姿勢を線形補間し、その区間と同じ電流でESOをRK4更新する。開始時は z1=(0.177,0)、z2=z3=0。write で新しい要求の番号と有限性を検査し、変化率と振幅を制限する。
+- CSVの phase=1 で t は積分終了時刻。目標と rawR/L、simR/L は直前区間の開始 t−dt に対応し、車輪、位置、再計算した z は t に対応する。sim は模擬受理電流。実測電流は存在しない。phase=2 は終了通知で直前の番号を再掲し、電流を0にする。phase=3 は異常。異常や終了で積分を凍結する。
+- 制限後電流が合うことは理想モデル上の検算である。0 A時の制動・保持、CAN断、プロセス停止時の独立停止、非常停止、連続許容電流、実配線、実際の電流単位、GNSS原点と倍率、EKF測位点は未確認。実機用 auto は無効。実機移行には実測に基づいた電流経路と独立した停止機能の検証、速度指令と独立なオドメトリの接続が必要になる。
