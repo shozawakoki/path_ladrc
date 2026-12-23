@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+install/
+log/
+*.bag
+*.db3
+*.mcap
+*.mat
+ladrc_trials/
+*.local.yaml

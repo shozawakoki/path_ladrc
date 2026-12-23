@@ -1,0 +1,58 @@
+L0 4751 18.75 ref / algebra[A] / ESO[mixed] / replay[A] 6.217248937900877e-14 5.272518532883907e-13 0.00021876485039932418 0.00021288881386930515
+Q0 18361 86.8 ref / algebra[A] / ESO[mixed] / replay[A] 7.638334409421077e-14 6.387906696658785e-13 0.0012406914749823069 0.0012629769452512799
+C0 12782 58.905 ref / algebra[A] / ESO[mixed] / replay[A] 8.462675005205256e-14 6.840691207932181e-13 2.27660167985852e-05 2.286942590175564e-05
+../plant2/synthetic/straight/flat/auto complete peak center error [m] 2.0175271782107984e-05
+../plant2/synthetic/square/flat/auto complete peak center error [m] 0.0028213887651215757
+../plant2/synthetic/circle/flat/auto complete peak center error [m] 0.0006948637853736247
+../held2/synthetic/straight/flat/auto complete peak center error [m] 0.08434963761444081
+../held2/synthetic/square/flat/auto complete peak center error [m] 0.08434963761444081
+../held2/synthetic/circle/flat/auto complete peak center error [m] 0.17758349791083647
+test_end (test_core.Tests.test_end) ... ok
+test_faults (test_core.Tests.test_faults) ... ok
+test_gate (test_core.Tests.test_gate) ... ok
+test_geometry (test_core.Tests.test_geometry) ... ok
+test_interval (test_core.Tests.test_interval) ... ok
+test_reference (test_core.Tests.test_reference) ... ok
+test_wrap (test_core.Tests.test_wrap) ... ok
+test_roundtrip (test_storage.StorageTests.test_roundtrip) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.350s
+
+OK
+50 samples; max abs command residual [A] 0.0
+gate.cpp PASS
+
+plant2: ideal motor integral, 200 Hz measurements
+held2: same plant, measurement update 10 Hz, peak requested before limiting [A] / ticks exceeding 8 A
+straight 9.56927082 / 228
+square 9.57725355 / 912
+circle 25.34990681 / 2992
+plant2 replay max command residual 0 A (all three)
+Synthetic fixtures generated, no MATLAB runtime. No ROS, CAN, motor or hardware test.
+
+v0.2.0 Re-tested with EKF stride 20 and encoder stride 1, 5 ms step.
+Peak center error [m], previous hold -> WheelBridge
+straight 0.0843496376 -> 0.0000201753
+square   0.0843496376 -> 0.0028213888
+circle   0.1775834979 -> 0.0006948638
+Same ideal kinematics on both sides. No slippage, encoder noise or sensor delay.
+No ROS runtime available. ros_smoke.py and build_humble.sh not executed on Humble.
+test_end (test_core.Tests.test_end) ... ok
+test_faults (test_core.Tests.test_faults) ... ok
+test_gate (test_core.Tests.test_gate) ... ok
+test_geometry (test_core.Tests.test_geometry) ... ok
+test_interval (test_core.Tests.test_interval) ... ok
+test_reference (test_core.Tests.test_reference) ... ok
+test_wrap (test_core.Tests.test_wrap) ... ok
+test_bad_clock_and_gaps (test_predict.TestBridge.test_bad_clock_and_gaps) ... ok
+test_mid_interval_delayed (test_predict.TestBridge.test_mid_interval_delayed) ... ok
+test_rotation (test_predict.TestBridge.test_rotation) ... ok
+test_two_fixes (test_predict.TestBridge.test_two_fixes) ... ok
+test_roundtrip (test_storage.StorageTests.test_roundtrip) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.809s
+
+OK
+50 samples; max abs command residual [A] 0.0

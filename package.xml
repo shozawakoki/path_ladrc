@@ -1,0 +1,12 @@
+<package format="3">
+ <name>path_ladrc</name><version>0.2.0</version>
+ <description>Lookahead experiment recorder and shadow controller</description>
+ <maintainer email="maintainer@example.invalid">Lab</maintainer>
+ <license>Proprietary</license>
+ <buildtool_depend>ament_python</buildtool_depend>
+ <exec_depend>rclpy</exec_depend><exec_depend>sensor_msgs</exec_depend>
+ <exec_depend>nav_msgs</exec_depend><exec_depend>tf2_msgs</exec_depend>
+ <exec_depend>std_srvs</exec_depend><exec_depend>python3-yaml</exec_depend>
+ <exec_depend>launch_ros</exec_depend><exec_depend>launch</exec_depend>
+ <export><build_type>ament_python</build_type></export>
+</package>

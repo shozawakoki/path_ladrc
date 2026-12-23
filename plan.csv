@@ -1,0 +1,10 @@
+shape,condition,baseline_group,site,trial,repetitions,mass_kg,mount_xyz_m,reference_file
+straight,flat,straight_flat,,,,,,
+straight,payload,straight_flat,,,,,,
+straight,grass,straight_grass,,,,,,
+square,flat,square_flat,,,,,,
+square,payload,square_flat,,,,,,
+square,grass,square_grass,,,,,,
+circle,flat,circle_flat,,,,,,
+circle,payload,circle_flat,,,,,,
+circle,grass,circle_grass,,,,,,

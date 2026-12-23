@@ -1,0 +1,36 @@
+mode: disabled          # manual, shadow. auto has no live backend
+permit: false
+root: ~/ladrc_trials
+site: null
+trial: null
+condition: flat         # flat / payload / grass
+mass_kg: null
+mount_xyz_m: null
+shape: straight         # straight / square / circle
+side: 10.0
+vmax: null
+wmax: null
+origin: null            # [map_x, map_y, yaw_rad] frozen, not per trial
+frame: null
+ekf_offset: null        # [forward,left] m; [0,0] only if centered
+gps_offset: null
+ekf: null               # Odometry or TFMessage if child specified
+tf_child: null
+gps: null               # Odometry in same map, yaw=body yaw
+joint: null             # JointState.velocity rad/s
+names: null             # [R,L]
+signs: null
+current: null           # optional JointState.effort ONLY if verified amperes
+current_signs: null
+quality: null           # optional NavSatFix
+repos: []
+# Provisional offline/shadow rejection thresholds. Never drive settings.
+ages: [0.30, 0.50, 0.12] # ekf, gps, joint
+min_dt: 0.0001
+max_dt: 0.025
+jump_m: 0.5
+jump_rad: 0.5
+overspeed_rad_s: 32
+cap: 0.5
+slew: 2.0
+trip_a: null
