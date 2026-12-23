@@ -7,9 +7,12 @@ import sys
 import tempfile
 from dry_monitor import Trace
 from dry_diagnose import diagnose
+import dry_current_check as codes
+from contextlib import redirect_stdout
+from io import StringIO
 
 
-def trial(d, path, omitted):
+def trial(d, path, omitted, binary):
     trace = Trace()
     rows = []
     t = path/'controller'
@@ -39,6 +42,14 @@ def trial(d, path, omitted):
         raise ValueError('unexpected replay')
     print(s['route'],'ROS missing',s['missing'],'captured',c['ticks'],
           'max residual A',c['max_current_residual_A'])
+    with redirect_stdout(StringIO()):
+        checked=codes.check(binary,path)
+    result=checked['quantized']
+    if (result['ticks']!=s['final_seq'] or result['max_code_rounding_A']>.00050001
+            or {r['seq'] for r in checked['captured_at_ros_gaps']}!=omitted):
+        raise ValueError('code check or gap lookup failed')
+    print(s['route'],'quantized, ticks',result['ticks'],
+          'max C++/Python difference A',result['max_raw_or_limited_residual_A'])
     # A missing source interval must not be reconstructed.
     lines=(t/'cycles.csv').read_text().splitlines()
     (t/'cycles.csv').write_text('\n'.join(lines[:10]+lines[11:])+'\n')
@@ -57,8 +68,10 @@ def verify(source):
                         '-I',str(source/'include'),str(source/'tests/test_path_capture.cpp'),
                         '-o',str(binary)],check=True)
         subprocess.run([str(binary),tmp],check=True)
+        replay=root/"replay"
+        codes.build(replay,source)
         for d, omitted in [(0,set()), (1,{15,16,882}), (-1,{1,2473})]:
-            trial(d,root/('trial_'+str(d)),omitted)
+            trial(d,root/('trial_'+str(d)),omitted,replay)
 
 
 if __name__=='__main__':

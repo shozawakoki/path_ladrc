@@ -25,13 +25,13 @@ struct Request {
 class CurrentGate {
   Limits lim;
   bool armed=false, latched=false;
-  double last=0, previous_stamp=-1;
+  double last=0, previous_stamp=-1, armed_at=0;
   uint64_t sequence=0;
   Pair previous{};
   bool healthy(const Health &h,double now) const {
     if (!(h.can_ok && h.estop_clear && h.drive_ok && h.sole_owner &&
           h.velocity_inactive && h.ekf_ok && std::isfinite(now) &&
-          now>=h.feedback_stamp && now-h.feedback_stamp<=lim.feedback_age)) return false;
+          now>=0. && h.feedback_stamp>=0. && now>=h.feedback_stamp && now-h.feedback_stamp<=lim.feedback_age)) return false;
     for(int i=0;i<2;i++)
       if (!(std::abs(h.wheel_rad_s[i])<lim.max_wheel_rad_s &&
             std::abs(h.current_a[i])<lim.trip)) return false;
@@ -42,13 +42,13 @@ class CurrentGate {
     for(double x:{l.design,l.continuous,l.slew,l.trip,l.max_wheel_rad_s,
                   l.command_age,l.feedback_age,l.cycle})
       if(!std::isfinite(x)||x<=0) throw std::invalid_argument("unset protection");
-    if(l.design>std::min(8.,l.continuous)) throw std::invalid_argument("cap");
+    if(l.design>=l.trip || l.design>std::min(8.,l.continuous)) throw std::invalid_argument("cap");
   }
   CurrentGate(const CurrentGate&)=delete;
   CurrentGate& operator=(const CurrentGate&)=delete;
   bool arm(bool permit, bool stationary, const Health &h,double now) {
     if(armed||latched||!permit||!stationary||!healthy(h,now)) return false;
-    last=now; armed=true; return true;
+    last=armed_at=now; armed=true; return true;
   }
   // Owner implements safe_stop() and write_once(pair,ack). Both must be
   // noexcept. ack reports actual signed amperes after device quantization.
@@ -61,7 +61,7 @@ class CurrentGate {
                                     double now,Pair &ack) noexcept {
     const double dt=now-last;
     if(!armed || !healthy(h,now) || !(dt>0 && dt<=lim.cycle) ||
-       r.sequence!=sequence+1 || !(r.stamp>previous_stamp && now>=r.stamp &&
+       r.sequence!=sequence+1 || !(r.stamp>=armed_at && r.stamp>previous_stamp && now>=r.stamp &&
                                   now-r.stamp<=lim.command_age)) {
       stop(io); return false;
     }
@@ -74,7 +74,12 @@ class CurrentGate {
     }
     ack={NAN,NAN};
     if(!io.write_once(out,ack)) {stop(io); return false;}
-    for(double a:ack) if(!(std::abs(a)<=lim.design)) {stop(io); return false;}
+    for(int i=0;i<2;i++){
+      if(!(std::abs(ack[i])<=lim.design &&
+           std::abs(ack[i]-previous[i])<=dt*lim.slew+1.e-12)) {
+        stop(io); return false;
+      }
+    }
     previous=ack; last=now; previous_stamp=r.stamp; sequence=r.sequence;
     return true;
   }

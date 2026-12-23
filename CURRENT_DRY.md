@@ -131,3 +131,20 @@ python3 dry_monitor.py --trial 5 --capture right
 - controller/cycles.csv は模擬システムの read 直後に記録した車輪位置・速度、制限前後の電流、指令番号、時刻を含む。終了通知は1回だけ保存する。記録中は固定容量4096行のメモリに保管し、ファイル化は終了後に別スレッドで行う。
 - dry_diagnostics.json の controller はC++側で連続した全周期から計算する。ROSで取得できた各行と同じ番号の時刻・速度・電流を照合し、全周期の電流をPythonでも検算する。read_steady_gap_ms は連続する read 内で取得した単調時計の差。dt_ms はプラントの積分周期。どちらもCPU実行時間やエンドツーエンド遅延とは異なる。
 - ROS側の欠番は引き続き incomplete_telemetry、終了コード2となる。独立記録の欠番が0でもROSの状態は変更しない。controller の全周期が整合すれば、模擬モータには指令が連続して届いたと確認できる。配信処理と通信経路とPython受信のどこで欠けたかは、この比較だけでは一意に決まらない。
+
+## 記録済みの実周期で電流指令の丸めを検証する
+
+--capture で保存した試行専用。調査対象は模擬モータの制御周期と、既存hardwareの電流換算を参考にした場合の動作。新たにROSを起動する必要はない。専用ワークスペースにあるhardware（c9943a7）のヘッダとg++を使う。準備スクリプトは verify_capture.py の中でもこの演算を試験する。
+
+```bash
+cd ~/path_dry_ws/src/path_ladrc
+git pull --ff-only
+python3 dry_current_check.py ~/ladrc_trials/synthetic/current/bench/dry_00[45]_*
+```
+
+1. dry.csv と controller/cycles.csv の共通行を照合する。内部記録の欠損、時刻異常、電流の不一致があれば中止する。ROSで欠けた番号があれば captured_at_ros_gaps に対応する内部周期 dt_ms、その次の next_dt_ms と単調時計での read_gap_ms を出力する。元の欠測判定は変更しない。
+2. 内部記録から積分区間と旋回方向を取り出し、初期静止から同じ理想プラントの閉ループ計算をやり直す。C++の CurrentGate に模擬状態を供給し、電流要求を制限してから [現機ソースの換算](https://github.com/shozawakoki/zlac8015d_hardware/blob/e18b84dbbea71ed329c239723fe425bcea44fe1c/src/zlac8015d_system.cpp) を参考に、左を符号反転、右をそのままとして1 Aあたり1000カウントに丸める。変化率の許容幅に収まる整数に制限する。保存先はメモリだけである。車体座標に戻した右、左の順の確定値を同じ区間のプラント積分とESOに使用する。
+3. 各区間 [t_start,t_end) の先頭で前区間の周期を使い指令を制限する。初回は公称5 ms、初回指令はゼロ。区間終端の姿勢と速度を記録する。Pythonでも観測器と制限前後の指令を再計算し、1e-7 Aを超える差、左右や符号、整数換算、制限の不整合を拒否する。
+4. 結果を試行ごとの dry_codes.csv、dry_codes.json に保存する。再実行でこの2ファイルを更新する。captured_ で始まる終端誤差は元の模擬ログ、quantized は丸めを入れた再計算。max_raw_or_limited_residual_A は実装間の誤差、max_code_rounding_A は丸めによる差。CSVの appliedR/L は量子化後の模擬指令である。
+
+この試験は動作中のROSグラフやCANへの接続を行わない。保護条件とセンサー正常状態はテスト入力である。実機の許容電流、配線、非常停止、独立ウォッチドッグ、制動と保持、低電流域の摩擦、EKF接続は検証対象外である。模擬試行の結果を実機の保護設定に採用しない。
