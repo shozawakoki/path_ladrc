@@ -234,6 +234,10 @@ def monitor(root,trial):
         if rclpy.ok():
             rclpy.shutdown()
         log.close(reason)
+    if reason=='complete':
+        # File I/O and analysis only after the ROS observer and writer have stopped.
+        from dry_report import report
+        report(log.dir)
 
 
 if __name__=='__main__':
