@@ -6,6 +6,8 @@
 
 [現機接続手順](ORANGE.md) に起動構成と受信確認をまとめた。GNSSを使用しない屋内では `ros2 run path_ladrc orange_probe --indoor --seconds 15`、全系統の確認には `ros2 run path_ladrc orange_probe --seconds 15` を使う。センサー起動用launchは既に動いているノードと併用しない。実機の auto は引き続き無効。
 
+屋内での静止記録と距離倍率の検証は [屋内計測手順](ORANGE.md#indoor-measurement) に従う。ソース直下で `python3 indoor_check.py static --seconds 30` を実行できる。
+
 ## クローン直後の試験
 
 Ubuntu 22.04、Humble、git、python3-yaml、g++、colcon、rosdep を想定。実機への送信を行わずにクローン後の動作を確認する。

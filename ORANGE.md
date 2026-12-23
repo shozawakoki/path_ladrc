@@ -108,3 +108,47 @@ python3 ~/ladrc_ws/src/path_ladrc/inspect_um982.py .
 ```
 
 [上流の記録例](https://github.com/t-nakabayashi/UM982-RTK-GPS-Library/blob/e52398145123d87764303d63f09864e314ff6b46/examples/log_position.py) と [受信クライアント](https://github.com/t-nakabayashi/UM982-RTK-GPS-Library/blob/e52398145123d87764303d63f09864e314ff6b46/um982/client.py) では /gps_raw の発行は確認できない。[別ブランチのROSノード](https://github.com/t-nakabayashi/UM982-RTK-GPS-Library/blob/bd6294e6d19895108b3e844353d79e3dc3a72d5f/um982_ros/um982_ros/um982_node.py) も型と出力が異なる。Orangeの変換ノードは HDT: ... GGA: ... 形式の std_msgs/msg/String を期待する。現機独自の変更、別ノード、リマップを確認する。静的検査だけでは実際の配信を確定できない。屋外で通常の受信系が動作しているときは ros2 topic info -v /gps_raw で照合する。異なる2プログラムで同じシリアルポートを開かない。
+
+<a id="indoor-measurement"></a>
+## 7. 静止記録と距離倍率の検証
+
+ソース直下の独立したスクリプトを使用する。既に受信を確認したグラフで実行し、センサーの起動や制御モード変更は行わない。モータ指令、停止指令、パラメータ変更は送らない。GNSSとEKFは使用しない。
+
+### 静止試験
+
+IMUの初期化が完了した状態で、全区間静止させる。
+
+```bash
+cd ~/ladrc_ws/src/path_ladrc
+git pull --ff-only
+python3 indoor_check.py static --seconds 30 --trial 1
+```
+
+開始時に4トピックの配信元と鮮度を確認する。RECORDING 表示から計測。Ctrl+Cは記録中止。保存先は ~/ladrc_trials/indoor/stationary/diagnostic/static_番号_UTC/ 。新たにビルドする必要はない。summary.json を表示・保存する。時刻逆行・配信重複・長い停止・不正な値では終了する。status.json が complete=true の試行のみ再解析できる。
+
+|ファイル|確認項目|
+|---|---|
+|joint.csv|/joint_states の左右角速度と角位置、v、omega、effortの未換算値。右左は名前で識別|
+|odom.csv|/odom の位置、姿勢、twist|
+|imu.csv|/imu/spresense/inityaw の姿勢角とZ軸角速度|
+|wheel_imu.csv|/odom/wheel_spimu の位置、姿勢、twist|
+
+各行はメッセージ時刻 stamp_ns、受信ROS時刻 recv_ns、受信単調時計 mono_ns、受信ROS時刻とstampの差 latency [s] を含む。IMUは初期方位補正後の系列。SDは標本標準偏差、abs_p99 は絶対値の99パーセンタイル。yaw_relative_rad は最初の値からの変化量を折返し補正した系列。v [m/s] と omega [rad/s] の abs_max が 0.02 と 0.05 を超えると警告。これらは既存の到達条件に由来する仮閾値。effort の単位は未確認。欠落時は NaN とし有効数を出す。
+
+### 既知距離の直進試験
+
+静止試験を確認後、別途管理する手動試験でのみ使う。開始前後に各2秒以上静止する時間を確保する。車軸中点の始終点間の距離を地上標示などで独立に測定する。経路を往復した試行には使わない。スクリプト終了時も手動操縦系は別途停止が必要。
+
+```bash
+python3 indoor_check.py straight --seconds 45 --trial 1
+# 表示された試行フォルダを指定。下記の2.000は独立に実測した場合の例
+python3 indoor_check.py report "$TRIAL_DIR" --distance 2.000
+```
+
+保存先は ~/ladrc_trials/indoor/straight/diagnostic/straight_番号_UTC/ 。距離指定時は calibration.json に出力。同じ試行で再実行するとこの解析ファイルのみを更新する。
+
+4系列の時刻が重なる範囲で評価する。各系列の最初と最後の実測点を使うため、端点での静止が必要。車輪半径0.064 m、輪距0.354 mで車輪角位置差からの距離、車輪速度の台形積分、/odom の速度積分・位置変位、/odom/wheel_spimu の位置変位を比較する。位置変位は始終点のユークリッド距離。wheel_spimu_odom が /odom の現在速度で直前区間を積分する実装に合わせて右端値積分 D を別途計算する。
+
+- observed_scale = /odom/wheel_spimu の位置変位 ÷ D。既存処理でどれだけ縮尺が掛かったかを確認する。
+- candidate_scale = 独立実測距離 ÷ D。値を自動適用しない。複数回で再現性を確認する。
+- 先頭または末尾1秒の非静止、後退、初期方位から0.1 rad超の変化、各距離0.1 m未満、時刻間隔の異常では倍率を表示しない。暫定の間隔上限は joint と imu が30 ms、両オドメトリが80 ms。小さい欠測や上流の再送は残り得る。測定値は外部基準の精度や滑りの影響を受ける。
