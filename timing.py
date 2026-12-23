@@ -4,7 +4,7 @@ from pathlib import Path
 
 d=Path(sys.argv[1])
 c=json.loads((d/'meta.json').read_text())['cfg']
-for i,k in enumerate(['ekf','gps','joint','current','quality','samples']):
+for i,k in enumerate(['ekf','gps','joint','current','quality','samples','imu','odom','wheel_imu','combine','gga']):
     f=d/(k+'.csv')
     if not f.exists():
         print(k,'not recorded')

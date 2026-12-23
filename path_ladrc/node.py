@@ -8,7 +8,9 @@ from rclpy.node import Node
 from rclpy.clock import Clock, ClockType
 from rclpy.qos import qos_profile_sensor_data
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import JointState, NavSatFix
+from sensor_msgs.msg import JointState, NavSatFix, Imu
+from std_msgs.msg import String
+from .orange import gga_quality
 from tf2_msgs.msg import TFMessage
 from std_srvs.srv import Trigger
 from .core import Route, wheels, local, H
@@ -36,6 +38,12 @@ def validate(c):
             raise ValueError(k)
     if not 0<c['min_dt']<H<c['max_dt']<=.025 or min(c['ages'])<=0:
         raise ValueError('timing')
+    if c.get('upstream'):
+        if (set(c['upstream'])!={'imu','odom','wheel_imu','combine'} or
+                not c.get('gps_raw') or not 0<c['upstream_age']<math.inf):
+            raise ValueError('Orange upstream')
+        if c.get('mapping_checked') is not True:
+            raise ValueError('confirm joint names, signs, frame and offsets first')
     if c['mode']=='shadow' and any(not c[k] for k in ('vmax','wmax')):
         raise ValueError('set reference limits')
 
@@ -58,6 +66,15 @@ class Recorder(Node):
         self.cache={}
         self.bridge=WheelBridge(c['ages']) if c['mode']=='shadow' else None
         self.start=None
+        self.gga=None
+        self.upstream=c.get('upstream') or {}
+        self.next_graph_check=0
+        if c.get('gps_raw'):
+            self.create_subscription(String,c['gps_raw'],self.receive_gga,qos_profile_sensor_data)
+        for key,topic in self.upstream.items():
+            self.create_subscription(Imu if key=='imu' else Odometry,topic,
+                                     lambda msg,k=key:self.receive_upstream(k,msg),
+                                     qos_profile_sensor_data)
         self.begin=time.monotonic_ns()
         self.clock0=self.now()
         self.last_ros=self.clock0
@@ -81,6 +98,30 @@ class Recorder(Node):
         res.success=True
         res.message=self.trial.reason
         return res
+
+    def receive_gga(self,m):
+        mono=time.monotonic_ns()
+        row=gga_quality(m.data)
+        self.gga=(mono,row)
+        self.log.put('gga',dict(recv_ns=self.now(),mono_ns=mono,**row))
+
+    def receive_upstream(self,k,m):
+        mono=time.monotonic_ns()
+        now=self.now()
+        stamp=m.header.stamp.sec*10**9+m.header.stamp.nanosec
+        old=self.cache.get(k)
+        if stamp<=0 or stamp>now or (old and stamp<=old[0]):
+            raise ValueError(k+' clock')
+        q=m.orientation if k=='imu' else m.pose.pose.orientation
+        rate=m.angular_velocity.z if k=='imu' else m.twist.twist.angular.z
+        row=dict(stamp_ns=stamp,recv_ns=now,mono_ns=mono,latency=(now-stamp)*1e-9,
+                 gap=(stamp-old[0])*1e-9 if old else math.nan,
+                 qx=q.x,qy=q.y,qz=q.z,qw=q.w,gyro_z=rate if k=='imu' else math.nan)
+        if k!='imu':
+            row.update(x=m.pose.pose.position.x,y=m.pose.pose.position.y,
+                       linear_x=m.twist.twist.linear.x,angular_z=rate)
+        self.log.put(k,row)
+        self.cache[k]=(stamp,mono,None)
 
     def receive(self,k,m):
         c=self.c
@@ -131,10 +172,24 @@ class Recorder(Node):
         if abs((mono-self.begin)-(now-self.clock0))>self.c['max_dt']*1e9:
             raise ValueError('clock discontinuity')
         keys=('ekf','gps','joint')
-        if any(k not in self.cache for k in keys):
+        watched=(*keys,*self.upstream)
+        if self.upstream and mono>=self.next_graph_check:
+            self.next_graph_check=mono+500_000_000
+            for topic in [*(self.c[k] for k in keys),*self.upstream.values(),self.c['gps_raw']]:
+                if self.count_publishers(topic)>1:
+                    raise ValueError('multiple publishers '+topic)
+        if any(k not in self.cache for k in watched):
             if mono-self.begin>15_000_000_000:
                 raise TimeoutError('startup data')
             return
+        if self.upstream:
+            stale=[k for k in self.upstream if (now-self.cache[k][0])*1e-9>self.c['upstream_age']]
+            if self.gga is None or (mono-self.gga[0])*1e-9>self.c['ages'][1]:
+                stale.append('gps_raw')
+            if stale:
+                if self.start is not None or mono-self.begin>15_000_000_000:
+                    raise TimeoutError('stale '+','.join(stale))
+                return
         if self.start is None:
             if ((self.bridge and not self.bridge.ready(self.cache['ekf'][0])) or
                 any((now-self.cache[k][0])*1e-9>a for k,a in zip(keys,self.c['ages']))):
@@ -153,7 +208,13 @@ class Recorder(Node):
         row.update(ekf_x=raw[0],ekf_y=raw[1],ekf_theta=raw[2],ekf_new=int(new),
                    ros_ns=now,mono_ns=mono,ros_s=(now-self.epoch)*1e-9,
                    gps_x=self.cache['gps'][2][0],gps_y=self.cache['gps'][2][1])
-        for k in (*keys,'current','quality'):
+        if self.c.get('gps_raw'):
+            g=self.gga
+            row.update(gga_age=(mono-g[0])*1e-9 if g else math.nan,
+                       gga_fix=g[1]['fix'] if g else -1,
+                       satellites=g[1]['satellites'] if g else -1,
+                       hdop=g[1]['hdop'] if g else math.nan)
+        for k in (*watched,'current','quality'):
             item=self.cache.get(k)
             row[k+'_stamp']=item[0] if item else 0
             row[k+'_age']=(now-item[0])*1e-9 if item else math.nan

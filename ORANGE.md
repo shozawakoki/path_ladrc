@@ -1,0 +1,84 @@
+# Orange2026B 受信確認と無出力試験
+
+既存のモータドライバ、CAN、EKF、GNSS変換、IMUのソースは変更しない。path_ladrc の auto は無効。orange_probe は購読専用で、センサーも起動しない。専用launchはオプションでセンサーノードを起動する。モータドライバは含まない。既存の駆動系を停止する機能もない。
+
+## 1. 更新と模擬試験
+
+```bash
+cd ~/ladrc_ws/src/path_ladrc
+git status --short
+git pull --ff-only
+bash build_humble.sh
+source ~/ladrc_ws/install/setup.bash
+ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=91 python3 ros_smoke.py --orange
+```
+
+未使用のドメインで実施する。ここでは一意なトピック名で上流データを合成する。試験中に実機のGNSS、IMU、EKFは起動しない。センサードライバの実装自体は検証対象外。
+
+## 2. 最初に現状を確認する
+
+普段のロボット用ワークスペースを読み込んだ端末で、既に安全に運用しているROSグラフと同じドメインを使う。確認のためにモータを起動する必要はない。
+
+```bash
+source ~/ladrc_ws/install/local_setup.bash
+ros2 run path_ladrc orange_probe --seconds 15
+ros2 param get /wheel_spimu_odom scale_factor
+ros2 param get /gps_data_acquisition Position_magnification
+ros2 topic info -v /odom/combine
+ros2 topic info -v /joint_states
+```
+
+配信元の数と名前、受信周波数、最大受信間隔、時計異常、joint名、effortの有無、GGAの品質番号別件数を確認する。位置・生文字列・NTRIPの接続情報は表示しない。欠落や重複時の終了コード2は診断結果。TFは変換の受信回数と /tf 全体の配信元を表示する。全体の配信元数だけでは、その変換の競合は断定できない。effortの数値が存在しても単位は判定できない。メッセージが流れていても上流の静止値再送や時刻の付け直しはあり得る。
+
+## 3. 接続の照合結果
+
+|系統|入力と出力|注意点|
+|---|---|---|
+|ZLAC|joint_state_broadcaster → /joint_states、diff_drive_controller → /odom|参考ブランチは200 Hz更新、odomは50 Hz設定。モータとオドメトリの同じlaunchを2回起動しない|
+|SPRESENSE|/imu/spresense → /imu/spresense/madgwick → /imu/spresense/inityaw|起動時に静止しバイアス推定と初期方位の確定を待つ|
+|wheel_spimu_odom|/odom と /imu/spresense/inityaw → /odom/wheel_spimu|IMUを受信するまで出力なし。位置積分に scale_factor が掛かる|
+|GNSS|外部受信プログラム → /gps_raw (String) → gnss_odom_publisher_ttyUSB → /odom/UM982|外部プログラムの発行有無と書式は現機確認。変換ノードはStringを購読する。シリアルを二重に開かない|
+|orange_gnss odom_combination|/odom/wheel_spimu と /odom/UM982 → /odom/combine|初回GNSS位置・角度で車輪軌跡を変換。車輪データが止まってもタイマで再発行し得る|
+|try_navigation ekf_myself_gps|/odom/combine と /odom/UM982 → /fusion/odom|設定周期0.1秒。発行時刻と取得時刻の差は別途確認|
+|path_ladrc|/fusion/odom・/joint_states で予測、/odom/UM982 と上流各段を並行記録|EKF、GNSSとも odom 座標。原点と測位点は別途確認|
+
+[orange_robot.launch.xml](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/orange_bringup/launch/orange_robot.launch.xml) 全体には motor_driver_node、joint_state_publisher、GNSS変換も含まれる。CAN bringupとの並行起動は避ける。このXMLの combination が出すのは /odom_CLAS_movingbase であり、[odom_combination](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/orange_gnss/orange_gnss/odom_combination.py) とは別の実行物。
+
+## 4. 足りない系統だけを起動する場合
+
+配信元が既にある場合は追加起動しない。/odom/combine がなく、/odom/wheel_spimu と /odom/UM982 が正常に配信されている場合の例。
+
+```bash
+ros2 launch path_ladrc orange_sensors.launch.py combine:=true
+```
+
+全オプションの初期値は false。以下は必要なものだけを個別の端末で使用する例。ロボットの各パッケージと依存関係は既存環境を使う。起動済みのEKFを再起動する必要はない。
+
+```bash
+# 実測・確認済みの倍率を WHEEL_SCALE に設定した場合のみ
+ros2 launch path_ladrc orange_sensors.launch.py imu:=true wheel_scale:="${WHEEL_SCALE:?set verified scale}"
+# /gps_raw 配信開始後。従来の単独 ros2 run と同じパラメータ既定値を使用
+ros2 launch path_ladrc orange_sensors.launch.py gnss:=true
+# /odom/combine と /odom/UM982 の配信確認後
+ros2 launch path_ladrc orange_sensors.launch.py ekf:=true
+```
+
+専用launchではMadgwick、wheel_spimu_odom、EKFのTF発行を無効にする。CAN側のodom TFとの競合を避け、記録は /fusion/odom を直接使う。独自にEKFを起動する場合も odom → base_footprint の配信主体は1つにする。専用launchで起動したプロセスはその端末でCtrl+C。モータの停止は別系統で行う。
+
+## 5. 校正と記録
+
+- [wheel_spimu_odom](https://github.com/shozawakoki/cxd5602pwbimu/blob/293a5031a5fbb8dd1cc13980156c3f44a282ea0e/src/processor/wheel_spimu_odom.cpp) は既定で並進速度に0.45を掛けて位置を積分する。出力twistは元の速度を転記する。保存済みの直進データで、既知の標示間距離と /odom の速度積分、/odom/wheel_spimu の位置差を比較し、二重補正を避ける。
+- [GNSS変換](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/orange_gnss/orange_gnss/gnss_odom_publisher_ttyUSB.py) はGGAの数値を100で割り、位置倍率は既定1.675。入力が通常の度分形式なら100で割るだけでは十進度にならない。入力形式、既存の開始点設定、距離尺度、方位基準を標示で検証する。現行コードでは変換呼出しに角度0を渡している。アンテナ変位の明示的な補正は確認できない。child_frame_idだけで中点補正済みとは判定しない。
+- [EKF](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/try_navigation/try_navigation/ekf_myself_gps.py) は位置差のノルムで速度を計算し、GNSS使用時には1.05倍している。後退符号、初期方位、静止時の方位更新を確認する。EKFに混在する測位点が異なる場合、出力に一律のオフセットを引くだけでは補正できない。
+- 既存参考hardwareでは両輪とも前進正に換算済みで、effortをAとして扱うコードがある。現機で同じ版・単位・チャネル・鮮度であると確認した場合だけ current に /joint_states、current_signs に [1,1] を設定。未確認なら null のままとし、実測電流はNaNとする。
+- 基準の位置、補正、左右対応を決めたら設定をホームにコピーする。site、trial、repos、origin、ekf_offset、gps_offset、mapping_checked を設定する。mode は手動記録なら manual、出力なしなら shadow。shadow は vmax、wmax と短距離用のsideも設定。permit は false のまま。
+
+```bash
+cp -n ~/ladrc_ws/src/path_ladrc/config/orange2026b.yaml ~/orange_trial.yaml
+# 確認値の記入後
+ros2 launch path_ladrc trial.launch.py config:="$HOME/orange_trial.yaml"
+# manual終了時に別端末で実行
+ros2 service call /path_ladrc/finish std_srvs/srv/Trigger '{}'
+```
+
+追加ログは imu.csv、odom.csv、wheel_imu.csv、combine.csv、gga.csv。GGAは受信時刻、パース成否、fix、衛星数、HDOPのみ。samples.csv は直近のGGAと経過時間を記録し、GNSSの個々の観測との厳密な同期は保証しない。fix=0 は無効、-1 は解析失敗。受信品質による採否は別途決める。配信途絶・重複を監視し、異常時には記録・演算を終了する。実機の駆動停止機能ではない。座標を含むCSVと現機設定は公開Gitに追加しない。
