@@ -18,9 +18,10 @@ fetch_pinned() {
     exit 1
   fi
 }
-fetch_pinned zlac8015d_hardware 8571d708dc15905fc06dd849b04b0dfb3da066da
+fetch_pinned zlac8015d_hardware c9943a7fbe9e1b0287bfd7aacf58bc688d96cecf
 fetch_pinned zlac8015d_can_bringup 31e27efcf0fb443f278e16a4afb3577e607488aa
 python3 path_ladrc/dry_monitor.py --verify zlac8015d_hardware
+python3 path_ladrc/verify_capture.py zlac8015d_hardware
 python3 -m unittest discover -s zlac8015d_can_bringup/tests -p 'test_path_current_dry.py' -v
 bash path_ladrc/check.sh
 source /opt/ros/humble/setup.bash

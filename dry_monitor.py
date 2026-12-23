@@ -4,6 +4,7 @@ import csv
 import math
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import time
@@ -171,14 +172,40 @@ class Trace:
                     missing=self.missing)
 
 
-def monitor(root,trial):
+def launch_simulation(src, directory, route):
+    from ament_index_python.packages import get_package_share_directory
+    share=Path(get_package_share_directory('zlac_can_bringup'))
+    # Only use the reviewed mock launch, configuration and URDF in this workspace.
+    for name in ('launch/path_current_dry.launch.py','config/path_current_dry.yaml',
+                 'urdf/path_current_dry.urdf'):
+        if (share/name).read_bytes()!=(src/'zlac8015d_can_bringup'/name).read_bytes():
+            raise RuntimeError('simulation overlay mismatch')
+    return subprocess.Popen(['ros2','launch','zlac_can_bringup','path_current_dry.launch.py',
+                             'route:='+route],start_new_session=True,
+                            env=dict(os.environ,PATH_DRY_CAPTURE_DIR=str(directory.resolve()/'controller')))
+
+
+def stop_simulation(child):
+    if child is None or child.poll() is not None:
+        return
+    try:
+        os.killpg(child.pid,signal.SIGINT)
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid,signal.SIGTERM)
+        child.wait(timeout=5)
+    except ProcessLookupError:
+        pass
+
+
+def monitor(root,trial,route=None):
     if os.getenv('ROS_LOCALHOST_ONLY')!='1' or os.getenv('ROS_DOMAIN_ID')!='91':
         raise SystemExit('Use unused localhost domain 91 only')
     import rclpy
     from control_msgs.msg import DynamicJointState
     from nav_msgs.msg import Odometry
     from rclpy.node import Node
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
     rclpy.init(args=[])
     node=Node('path_dry_observer')
     pub=node.create_publisher(Odometry,'/path_dry/odom',10)
@@ -188,6 +215,8 @@ def monitor(root,trial):
              synthetic=True,trial=trial,cap_sim_A=.5,slew_sim_A_s=2.,nominal_H=H,
              repos=[str(src/name) for name in
                     ('path_ladrc','zlac8015d_hardware','zlac8015d_can_bringup')])
+    cfg.update(capture_route=route, subscriber_depth=256)
+    child=None
     log=Log(cfg,None)
     reason='interrupted'
     finished=False
@@ -213,31 +242,50 @@ def monitor(root,trial):
         finished=row['phase']==2
 
     try:
-        node.create_subscription(DynamicJointState,TOPIC,receive,qos_profile_sensor_data)
+        qos=QoSProfile(depth=256,reliability=ReliabilityPolicy.BEST_EFFORT)
+        node.create_subscription(DynamicJointState,TOPIC,receive,qos)
+        if route:
+            if node.count_publishers(TOPIC):
+                raise RuntimeError('stop previous simulation first')
+            child=launch_simulation(src,log.dir,route)
         end=time.monotonic()+90
         while rclpy.ok() and not finished:
             rclpy.spin_once(node,timeout_sec=.1)
+            if child and child.poll() is not None and not finished:
+                raise RuntimeError('simulation exited before terminal state')
             if time.monotonic()>end or node.count_publishers(TOPIC)>1:
                 raise RuntimeError('timeout or multiple publishers')
         if finished:
             reason='complete' if not trace.missing else 'incomplete_telemetry'
             print(reason,'sequence',trace.seq,'missing',trace.missing,'pose',trace.pose)
-            if trace.missing:
-                raise SystemExit(2)
+            if route:
+                deadline=time.monotonic()+5
+                while not (log.dir/'controller'/'cycles.csv').is_file():
+                    if time.monotonic()>=deadline:
+                        raise RuntimeError('missing C++ capture, check hardware build')
+                    time.sleep(.025)
     except KeyboardInterrupt:
         pass
     except Exception as e:
         reason=str(e) or type(e).__name__
         raise
     finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
-        log.close(reason)
+        try:
+            stop_simulation(child)
+        finally:
+            node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
+            log.close(reason)
+    if reason in ('complete','incomplete_telemetry') and (route or trace.missing):
+        from dry_diagnose import report as diagnose
+        diagnose(log.dir)
+    if reason=='incomplete_telemetry':
+        raise SystemExit(2)
     if reason=='complete':
         # File I/O and analysis only after the ROS observer and writer have stopped.
         from dry_report import report
-        report(log.dir)
+        report(log.dir,quiet=bool(route))
 
 
 if __name__=='__main__':
@@ -245,10 +293,12 @@ if __name__=='__main__':
     p.add_argument('--verify',type=Path,help='offline C++/Python test, hardware source directory')
     p.add_argument('--root',default='~/ladrc_trials')
     p.add_argument('--trial',type=int,default=1)
+    p.add_argument('--capture',choices=['straight','left','right'],
+                   help='launch the isolated simulation and capture every C++ read in one terminal')
     args=p.parse_args()
     if args.trial<1:
         p.error('positive trial number required')
     if args.verify:
         verify(args.verify)
     else:
-        monitor(args.root,args.trial)
+        monitor(args.root,args.trial,args.capture)

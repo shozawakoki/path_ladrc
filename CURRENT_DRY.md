@@ -90,3 +90,44 @@ python3 dry_report.py ~/ladrc_trials/synthetic/current/bench/dry_001_*
 |reconstructed_eso|Pythonで再構成した注視点位置の推定誤差、推定速度、推定総外乱のノルムのピーク|
 
 周期統計と電流・ESOのピークは保持を含む。p99は昇順で ceil(0.99 N) 番目。欠番0は連番の受信を示す。周期の変動は dt_ms と abs_jitter_ms で別に確認する。試行番号は直進1、左旋回2、右旋回3を例とする。旋回方向の判定はCSVの direction を使用する。
+
+## ROSの欠番を調べる
+
+既存の試行を解析する場合は path_ladrc の更新だけでよい。ROSの起動は不要。実機用のワークスペースは変更しない。
+
+```bash
+cd ~/path_dry_ws/src/path_ladrc
+git pull --ff-only
+python3 dry_diagnose.py ~/ladrc_trials/synthetic/current/bench/dry_00[23]_*
+```
+
+dry_diagnostics.json に欠番範囲と直前・直後の記録時刻を保存する。先頭欠番では t=0 を基準とし、最終周期欠番は終了通知の seq で検出する。span_ms は受信できた状態間の積分時間差で、複数周期にまたがり得る。終了通知のヘッダ時刻には通知までの時間も含まれる。observed_single_dt_ms には1周期分と確定した区間だけを算入する。平均レートは終了番号を終了時の積分時間で割って求める。過去の試行では controller が null になる。推測で空白を埋めず、status.json と dry.csv は変えない。欠測のあるROSログに通常の評価を適用しない。
+
+## 新規試行で模擬モータとROSを別々に記録する
+
+初回セットアップ済みなら、前の模擬launchを Ctrl+C で終了してから以下を実行する。コマンドは実験ブランチの専用ワークスペースに限る。bringup は従来の 31e27ef のまま使用する。
+
+```bash
+cd ~/path_dry_ws/src/path_ladrc
+git pull --ff-only
+git -C ../zlac8015d_hardware pull --ff-only
+bash prepare_current_dry.sh
+```
+
+ビルド成功後は端末1つで実施可能。未使用のローカルドメイン91を確保し、同時に別のlaunchを起動しない。
+
+```bash
+cd ~/path_dry_ws/src/path_ladrc
+source /opt/ros/humble/setup.bash
+source ~/path_dry_ws/install/local_setup.bash
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=91
+python3 dry_monitor.py --trial 4 --capture left
+python3 dry_monitor.py --trial 5 --capture right
+```
+
+--capture は専用の模擬launchを子プロセスとして起動し、試行後に停止する。中断は Ctrl+C。複数の配信元、旧版の混在、記録不能は再確認する。実機用launchを起動しない。従来の2端末手順では模擬モータの独立記録を有効にしない。
+
+- 受信キューの深さを256に拡大した。BEST_EFFORT のままで、配信側のスキップや通信欠測の可能性は残る。
+- controller/cycles.csv は模擬システムの read 直後に記録した車輪位置・速度、制限前後の電流、指令番号、時刻を含む。終了通知は1回だけ保存する。記録中は固定容量4096行のメモリに保管し、ファイル化は終了後に別スレッドで行う。
+- dry_diagnostics.json の controller はC++側で連続した全周期から計算する。ROSで取得できた各行と同じ番号の時刻・速度・電流を照合し、全周期の電流をPythonでも検算する。read_steady_gap_ms は連続する read 内で取得した単調時計の差。dt_ms はプラントの積分周期。どちらもCPU実行時間やエンドツーエンド遅延とは異なる。
+- ROS側の欠番は引き続き incomplete_telemetry、終了コード2となる。独立記録の欠番が0でもROSの状態は変更しない。controller の全周期が整合すれば、模擬モータには指令が連続して届いたと確認できる。配信処理と通信経路とPython受信のどこで欠けたかは、この比較だけでは一意に決まらない。

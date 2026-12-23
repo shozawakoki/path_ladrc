@@ -89,7 +89,10 @@ def tracking(rows, direction, duration):
 
 
 def analyze(directory):
-    rows = load_rows(directory)
+    return summarize(load_rows(directory))
+
+
+def summarize(rows):
     last = rows[-1]
     d = int(last['direction'])
     route = Route('square', .2, .4, .5)
@@ -126,12 +129,13 @@ def analyze(directory):
                     peak_disturbance_m_s2=max(math.hypot(r['z3x'],r['z3y']) for r in rows)))
 
 
-def report(directory):
+def report(directory, quiet=False):
     result = analyze(directory)
     out = directory/'dry_summary.json'
     data = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
     out.write_text(data+'\n')
-    print(data)
+    if not quiet:
+        print(data)
     print('Saved', out)
 
 
