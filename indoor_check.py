@@ -53,7 +53,46 @@ def stats(items):
                 abs_p99=mag[math.ceil(.99*len(mag))-1],abs_max=mag[-1])
 
 
-def analyze(data,mode,distance=None):
+def turn_metrics(j,o,i,w,direction,measured_deg,warnings):
+    sign={'left':1,'right':-1}[direction]
+    def integrate(rows,key):
+        return sum((b['stamp_ns']-a['stamp_ns'])*.5e-9*(a[key]+b[key])
+                   for a,b in zip(rows,rows[1:]))
+    def change(rows):
+        return sum(math.remainder(b['theta']-a['theta'],2*math.pi)
+                   for a,b in zip(rows,rows[1:]))
+    dr=R*(j[-1]['posR']-j[0]['posR'])
+    dl=R*(j[-1]['posL']-j[0]['posL'])
+    angles=dict(encoder_position=(dr-dl)/L,encoder_rate=integrate(j,'omega'),
+                odom_yaw=change(o),odom_rate=integrate(o,'omega'),
+                imu_yaw=change(i),gyro_z=integrate(i,'gyro_z'),wheel_imu_yaw=change(w))
+    deg={k:math.degrees(v) for k,v in angles.items()}
+    if not (sign*dr>0 and sign*dl<0):
+        warnings.append('wheel_direction')
+    if any(sign*v<=0 for v in angles.values()):
+        warnings.append('yaw_direction')
+    if max(abs(r['v']) for r in j)>.05:
+        warnings.append('center_speed')
+    if any(sign*r['omega']<-.05 for r in j):
+        warnings.append('turn_reversed')
+    if any(abs(deg[k]-sign*90)>15 for k in ('imu_yaw','encoder_position')):
+        warnings.append('check_turn_angle')
+    result=dict(direction=direction,target_deg=sign*90,
+                wheel_travel_m=dict(right=dr,left=dl),angle_rad=angles,angle_deg=deg,
+                encoder_minus_imu_deg=deg['encoder_position']-deg['imu_yaw'])
+    if measured_deg is not None:
+        if not 0<sign*measured_deg<=180:
+            raise ValueError('expected signed reference in degrees: left positive, right negative')
+        result.update(measured_deg=measured_deg,
+                      error_deg={k:v-measured_deg for k,v in deg.items()})
+    return result
+
+
+def analyze(data,mode,distance=None,direction=None,measured_deg=None):
+    if (mode!='straight' and distance is not None) or (mode!='turn' and measured_deg is not None):
+        raise ValueError('reference does not match trial mode')
+    if mode=='turn' and direction not in ('left','right'):
+        raise ValueError('missing turn direction')
     out={'mode':mode,'timing':{},'warnings':[]}
     warnings=out['warnings']
     for k in TOPICS:
@@ -102,11 +141,14 @@ def analyze(data,mode,distance=None):
     if mode=='static':
         if any(map(moving,j)):
             warnings.append('stationary_threshold_exceeded')
-    elif mode=='straight':
+    elif mode in ('straight','turn'):
         for k,a,b in [('start',start,start+1_000_000_000),('end',end-1_000_000_000,end)]:
             edge=[r for r in j if a<=r['stamp_ns']<=b]
             if not edge or any(map(moving,edge)):
                 warnings.append('not_stationary_'+k)
+        if mode=='turn':
+            out['turn']=turn_metrics(j,o,i,w,direction,measured_deg,warnings)
+            return out
         if max(map(abs,h))>.10:
             warnings.append('heading_excursion')
         if min(r['v'] for r in j)<-.02:
@@ -126,7 +168,7 @@ def analyze(data,mode,distance=None):
     return out
 
 
-def report(folder,distance=None):
+def report(folder,distance=None,measured_deg=None):
     cfg=json.loads((folder/'meta.json').read_text())['cfg']
     if not json.loads((folder/'status.json').read_text())['complete']:
         raise ValueError('incomplete recording')
@@ -137,9 +179,9 @@ def report(folder,distance=None):
         with (folder/(k+'.csv')).open() as f:
             data[k]=[{a:int(b) if a.endswith('_ns') else float(b) for a,b in row.items()}
                      for row in csv.DictReader(f)]
-    result=analyze(data,cfg['mode'],distance)
+    result=analyze(data,cfg['mode'],distance,cfg.get('direction'),measured_deg)
     text=json.dumps(result,indent=2,allow_nan=False)
-    filename='summary.json' if distance is None else 'calibration.json'
+    filename='summary.json' if distance is None and measured_deg is None else 'calibration.json'
     (folder/filename).write_text(text+'\n')
     print(text)
     print('Saved:',folder/filename)
@@ -152,7 +194,8 @@ def record(args):
     from sensor_msgs.msg import Imu,JointState
     from nav_msgs.msg import Odometry
     root=Path(__file__).resolve().parent
-    cfg=dict(root=args.root,site='indoor',shape='stationary' if args.mode=='static' else 'straight',
+    shape={'static':'stationary','straight':'straight','turn':'turn_'+str(args.direction)}[args.mode]
+    cfg=dict(root=args.root,site='indoor',shape=shape,direction=args.direction,
              condition='diagnostic',trial=args.trial,mode=args.mode,repos=[str(root)],
              topics=TOPICS,names=NAMES,r=R,ell=L,gap_limits_s=GAPS,
              effort_unit='unverified',synthetic=False)
@@ -208,7 +251,19 @@ def record(args):
                         started=time.monotonic()
                         print('RECORDING',log.dir,flush=True)
                     elif now-begin>15:
-                        raise TimeoutError('startup: run orange_probe --indoor')
+                        missing=[]
+                        ros_now=node.get_clock().now().nanoseconds
+                        for k,topic in TOPICS.items():
+                            if k not in sources:
+                                missing.append(topic+' no publisher')
+                            elif k not in last:
+                                missing.append(topic+' no samples')
+                            else:
+                                age=(ros_now-last[k][0])*1e-9
+                                rx=now-last[k][1]*1e-9
+                                if not (0<=age<.3 and 0<=rx<.3):
+                                    missing.append(f'{topic} stamp age={age:.3f}s rx age={rx:.3f}s')
+                        raise TimeoutError('startup: '+', '.join(missing))
                 elif sources!=cfg['publishers'] or not fresh:
                     raise ValueError('publisher changed or stale')
             if started is not None and now-started>=args.seconds:
@@ -232,17 +287,21 @@ def record(args):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest='mode',required=True)
-    for mode in ('static','straight'):
+    for mode in ('static','straight','turn'):
         s=sub.add_parser(mode)
+        s.set_defaults(direction=None)
+        if mode=='turn':
+            s.add_argument('--direction',choices=['left','right'],required=True)
         s.add_argument('--seconds',type=float,default=30.)
         s.add_argument('--trial',type=int,default=1)
         s.add_argument('--root',default='~/ladrc_trials')
     s=sub.add_parser('report')
     s.add_argument('folder',type=Path)
     s.add_argument('--distance',type=float,help='independently measured axle displacement [m]')
+    s.add_argument('--angle-deg',type=float,help='independent signed angle [deg], left positive')
     a=p.parse_args()
     if a.mode=='report':
-        report(a.folder.expanduser(),a.distance)
+        report(a.folder.expanduser(),a.distance,a.angle_deg)
     else:
         if not 5<=a.seconds<=300 or a.trial<1:
             p.error('5 to 300 seconds and positive trial index required')

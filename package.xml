@@ -1,5 +1,5 @@
 <package format="3">
- <name>path_ladrc</name><version>0.3.1</version>
+ <name>path_ladrc</name><version>0.4.0</version>
  <description>Lookahead experiment recorder and shadow controller</description>
  <maintainer email="maintainer@example.invalid">Lab</maintainer>
  <license>Proprietary</license>

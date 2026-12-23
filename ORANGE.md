@@ -55,8 +55,8 @@ ros2 launch path_ladrc orange_sensors.launch.py combine:=true
 全オプションの初期値は false。以下は必要なものだけを個別の端末で使用する例。ロボットの各パッケージと依存関係は既存環境を使う。起動済みのEKFを再起動する必要はない。
 
 ```bash
-# 実測・確認済みの倍率を WHEEL_SCALE に設定した場合のみ
-ros2 launch path_ladrc orange_sensors.launch.py imu:=true wheel_scale:="${WHEEL_SCALE:?set verified scale}"
+# 専用launchは並進距離の倍率を1.0に固定している
+ros2 launch path_ladrc orange_sensors.launch.py imu:=true
 # /gps_raw 配信開始後。従来の単独 ros2 run と同じパラメータ既定値を使用
 ros2 launch path_ladrc orange_sensors.launch.py gnss:=true
 # /odom/combine と /odom/UM982 の配信確認後
@@ -67,7 +67,7 @@ ros2 launch path_ladrc orange_sensors.launch.py ekf:=true
 
 ## 5. 校正と記録
 
-- [wheel_spimu_odom](https://github.com/shozawakoki/cxd5602pwbimu/blob/293a5031a5fbb8dd1cc13980156c3f44a282ea0e/src/processor/wheel_spimu_odom.cpp) は既定で並進速度に0.45を掛けて位置を積分する。出力twistは元の速度を転記する。保存済みの直進データで、既知の標示間距離と /odom の速度積分、/odom/wheel_spimu の位置差を比較し、二重補正を避ける。
+- [wheel_spimu_odom](https://github.com/shozawakoki/cxd5602pwbimu/blob/293a5031a5fbb8dd1cc13980156c3f44a282ea0e/src/processor/wheel_spimu_odom.cpp) の上流既定値は0.45。path_ladrc の専用launchでは scale_factor=1.0 を明示する。出力twistは元の速度を転記する。保存済みの直進データで、既知の標示間距離と /odom の速度積分、/odom/wheel_spimu の位置差を比較し、二重補正を避ける。
 - [GNSS変換](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/orange_gnss/orange_gnss/gnss_odom_publisher_ttyUSB.py) はGGAの数値を100で割り、位置倍率は既定1.675。入力が通常の度分形式なら100で割るだけでは十進度にならない。入力形式、既存の開始点設定、距離尺度、方位基準を標示で検証する。現行コードでは変換呼出しに角度0を渡している。アンテナ変位の明示的な補正は確認できない。child_frame_idだけで中点補正済みとは判定しない。
 - [EKF](https://github.com/KBKN-Autonomous-Robotics-Lab/orange2026B/blob/56a41e6df6ce09c5680472aa272eaf610b08e7ce/try_navigation/try_navigation/ekf_myself_gps.py) は位置差のノルムで速度を計算し、GNSS使用時には1.05倍している。後退符号、初期方位、静止時の方位更新を確認する。EKFに混在する測位点が異なる場合、出力に一律のオフセットを引くだけでは補正できない。
 - 既存参考hardwareでは両輪とも前進正に換算済みで、effortをAとして扱うコードがある。現機で同じ版・単位・チャネル・鮮度であると確認した場合だけ current に /joint_states、current_signs に [1,1] を設定。未確認なら null のままとし、実測電流はNaNとする。
@@ -152,3 +152,45 @@ python3 indoor_check.py report "$TRIAL_DIR" --distance 2.000
 - observed_scale = /odom/wheel_spimu の位置変位 ÷ D。既存処理でどれだけ縮尺が掛かったかを確認する。
 - candidate_scale = 独立実測距離 ÷ D。値を自動適用しない。複数回で再現性を確認する。
 - 先頭または末尾1秒の非静止、後退、初期方位から0.1 rad超の変化、各距離0.1 m未満、時刻間隔の異常では倍率を表示しない。暫定の間隔上限は joint と imu が30 ms、両オドメトリが80 ms。小さい欠測や上流の再送は残り得る。測定値は外部基準の精度や滑りの影響を受ける。
+
+<a id="indoor-turn"></a>
+## 8. 左右90°のその場旋回
+
+v0.4.0 から専用launchで wheel_spimu_odom の scale_factor は1.0固定。引数 wheel_scale を省略でき、旧設定0.45の指定は拒否する。他のlaunchや既に実行中のノードの値は変わらない。既存のEKFやGNSSの倍率、車輪半径、輪距、LADRCゲインに変更はない。直進距離は従来通り独立実測値を使用する。旋回試験では並進の倍率を検証できない。
+
+機体静止中に旧センサー専用launchを終了する。起動済みの同じノードを重複させない。既存のロボット用ROS環境で更新する。
+
+```bash
+cd ~/ladrc_ws/src/path_ladrc
+git pull --ff-only
+bash build_humble.sh
+source ~/ladrc_ws/install/local_setup.bash
+ros2 launch path_ladrc orange_sensors.launch.py imu:=true
+```
+
+別端末で初期化と受信を確認し、倍率が1.0であることを確認する。記録プログラムは倍率を書き換えない。
+
+```bash
+cd ~/ladrc_ws/src/path_ladrc
+source ~/ladrc_ws/install/local_setup.bash
+ros2 param get /wheel_spimu_odom scale_factor
+ros2 run path_ladrc orange_probe --indoor --seconds 15
+```
+
+始点方向と左右90°の標示を用意し、各方向を別試行とする。既存の手動操作で低速旋回し、1回の記録に往復を含めない。RECORDING 表示後と終了前は各2秒以上静止する。自動走行、制動、停止指令は送らない。
+
+```bash
+python3 indoor_check.py turn --direction left --seconds 30 --trial 1
+# 次の試行の開始姿勢を整えてから実行
+python3 indoor_check.py turn --direction right --seconds 30 --trial 1
+```
+
+~/ladrc_trials/indoor/turn_left/diagnostic/ または turn_right/diagnostic/ の各試行にCSVと summary.json を出力する。左右は上から見て左旋回が正、右旋回が負。turn.angle_deg は符号付き角度。車輪角位置差から r(ΔφR−ΔφL)/ℓ を求め、車輪の角速度換算、odom姿勢・角速度、補正後IMU姿勢・ジャイロZ、統合姿勢と比較する。姿勢は隣接サンプルの角度差を折り返して累積する。統合姿勢とIMU姿勢は独立の基準ではない。turn.encoder_minus_imu_deg は車輪角位置による推定値からIMUの推定値を引いた値。理想的なその場90°旋回なら左右輪の符号は反対で、移動量の絶対値は約0.278 m。位置変位はオドメトリによる推定に限られる。
+
+実際に外部基準で旋回角を測れた場合のみ、記録フォルダと符号付き角度を指定する。右旋回の例は実測値が−89.5°のとき。
+
+```bash
+python3 indoor_check.py report "$TRIAL_DIR" --angle-deg -89.5
+```
+
+calibration.json の error_deg は推定値から実測値を引いた値。角度を指定しない場合は誤差を算出しない。警告時は計測と方向を確認する。診断用の仮基準は中心速度絶対値0.05 m/s超、逆方向角速度0.05 rad/s超、車輪角位置またはIMU角度の目標差15°超。警告がなくても測定精度や走行安全を保証しない。自動的な輪距調整は行わない。

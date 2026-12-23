@@ -1,4 +1,4 @@
-# path_ladrc 実機検証準備版 v0.3.1
+# path_ladrc 実機検証準備版 v0.4.0
 
 この版で実行可能な範囲はオフライン自動走行、ROS 2 の記録専用と無出力計算、ログ再生、MATLAB解析。実機の電流出力は接続していない。実機用 auto は起動拒否する。既存のリポジトリ、モータ設定、EKFには変更を加えていない。既存プロセスの駆動を止める機能もない。
 
@@ -7,6 +7,8 @@
 [現機接続手順](ORANGE.md) に起動構成と受信確認をまとめた。GNSSを使用しない屋内では `ros2 run path_ladrc orange_probe --indoor --seconds 15`、全系統の確認には `ros2 run path_ladrc orange_probe --seconds 15` を使う。センサー起動用launchは既に動いているノードと併用しない。実機の auto は引き続き無効。
 
 屋内での静止記録と距離倍率の検証は [屋内計測手順](ORANGE.md#indoor-measurement) に従う。ソース直下で `python3 indoor_check.py static --seconds 30` を実行できる。
+
+[左右90°旋回の記録](ORANGE.md#indoor-turn) に対応。専用センサーlaunchの並進速度倍率は1.0に固定。
 
 ## クローン直後の試験
 

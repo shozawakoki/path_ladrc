@@ -81,3 +81,60 @@ class IndoorTest(unittest.TestCase):
                 report(log.dir,2.)
             result=json.loads((log.dir/'calibration.json').read_text())
             self.assertAlmostEqual(result['observed_scale'],.45)
+
+
+def spin_data(sign):
+    d=data(False)
+    rate=sign*math.pi/4
+    from path_ladrc.core import L
+    for key,rows in d.items():
+        for row in rows:
+            t=(row['stamp_ns']-rows[0]['stamp_ns'])/1e9
+            h=rate*max(0.,min(2.,t-1.5))
+            w=rate if 1.5<t<=3.5 else 0.
+            if key=='joint':
+                row.update(posR=h*L/(2*R),posL=-h*L/(2*R),omega=w,
+                           qR=w*L/(2*R),qL=-w*L/(2*R))
+            else:
+                row['theta']=math.remainder(sign*3.05+h,2*math.pi)
+                row['gyro_z' if key=='imu' else 'omega']=w
+    return d
+
+
+class TurnTest(unittest.TestCase):
+    def test_signed_angles_across_wrap(self):
+        for s,side in [(1,'left'),(-1,'right')]:
+            result=analyze(spin_data(s),'turn',direction=side)
+            self.assertEqual(result['warnings'],[])
+            a=result['turn']
+            self.assertNotIn('error_deg',a)
+            self.assertNotIn('candidate_scale',result)
+            for v in a['angle_deg'].values():
+                self.assertAlmostEqual(v,90*s)
+            self.assertAlmostEqual(a['wheel_travel_m']['right'],s*.354*math.pi/4)
+            self.assertAlmostEqual(a['wheel_travel_m']['left'],-s*.354*math.pi/4)
+
+    def test_turn_faults(self):
+        d=spin_data(1)
+        d['joint'][400]['v']=.2
+        faults=analyze(d,'turn',direction='right')['warnings']
+        for k in ('wheel_direction','yaw_direction','turn_reversed','center_speed'):
+            self.assertIn(k,faults)
+        with self.assertRaises(ValueError):
+            analyze(d,'turn',direction='left',measured_deg=-90)
+        with self.assertRaises(ValueError):
+            analyze(d,'turn',distance=2.,direction='left')
+
+    def test_turn_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg=dict(root=root,site='indoor',shape='turn_right',condition='diagnostic',
+                     trial=1,mode='turn',direction='right',repos=[])
+            log=Log(cfg,5.)
+            for k,rows in spin_data(-1).items():
+                for r in rows:
+                    log.put(k,r)
+            log.close('complete')
+            with redirect_stdout(StringIO()):
+                report(log.dir,measured_deg=-89.)
+            result=json.loads((log.dir/'calibration.json').read_text())
+            self.assertAlmostEqual(result['turn']['error_deg']['imu_yaw'],-1.)

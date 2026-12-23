@@ -56,3 +56,15 @@ class OrangeTests(unittest.TestCase):
         self.assertEqual(evidence('n.create_publisher(String,"/gps_raw",1)'),(True,True))
         self.assertEqual(evidence('n.create_publisher(Fix,"gps/fix",1)'),(True,False))
         self.assertEqual(evidence('n.create_subscription(String,"gps_raw",cb,1)'),(False,True))
+
+    def test_wheel_scale_fixed(self):
+        tree=ast.parse(Path('launch/orange_sensors.launch.py').read_text())
+        values=[ast.literal_eval(k.value) for k in ast.walk(tree)
+                if isinstance(k,ast.keyword) and k.arg=='scale_factor']
+        self.assertEqual(values,[1.0])
+        arg=next(x for x in ast.walk(tree) if isinstance(x,ast.Call)
+                 and getattr(x.func,'id','')=='DeclareLaunchArgument'
+                 and getattr(x.args[0],'value','')=='wheel_scale')
+        settings={k.arg:ast.literal_eval(k.value) for k in arg.keywords}
+        self.assertEqual(settings['choices'],['1.0'])
+        self.assertEqual(settings['default_value'],'1.0')

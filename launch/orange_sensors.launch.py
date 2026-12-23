@@ -1,5 +1,4 @@
 """Optional sensor groups only. Do not start a second running instance."""
-import math
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -13,9 +12,6 @@ def groups(context):
 
     actions=[]
     if value('imu')=='true':
-        scale=float(value('wheel_scale'))
-        if not math.isfinite(scale) or scale<=0:
-            raise ValueError('Specify the checked positive wheel_scale')
         actions.extend([
             Node(package='cxd5602pwbimu',executable='cxd5602pwbimu_node',
                  parameters=[dict(port=value('imu_port'),frame_id='imu_link',
@@ -34,7 +30,7 @@ def groups(context):
                                   output_topic='/imu/spresense/inityaw')]),
             Node(package='cxd5602pwbimu',executable='wheel_spimu_odom',
                  parameters=[dict(odom_topic='/odom',imu_topic='/imu/spresense/inityaw',
-                                  fused_odom_topic='/odom/wheel_spimu',scale_factor=scale,
+                                  fused_odom_topic='/odom/wheel_spimu',scale_factor=1.0,
                                   publish_TF=False)])])
     if value('gnss')=='true':
         actions.append(Node(package='orange_gnss',executable='gnss_odom_publisher_ttyUSB'))
@@ -51,5 +47,6 @@ def generate_launch_description():
         *(DeclareLaunchArgument(k,default_value='false',choices=['false','true'])
           for k in ['imu','gnss','combine','ekf']),
         DeclareLaunchArgument('imu_port',default_value='/dev/sensors/spresense_imu'),
-        DeclareLaunchArgument('wheel_scale',default_value='nan'),
+        DeclareLaunchArgument('wheel_scale',default_value='1.0',choices=['1.0'],
+                              description='Fixed at 1.0 for this experiment'),
         OpaqueFunction(function=groups)])
