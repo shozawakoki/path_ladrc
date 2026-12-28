@@ -4,15 +4,15 @@
 
 ## 現機にインストールされた構成の確認
 
-模擬ワークスペースを読み込んでいない新しい端末を使う。必要な依存は Python 3、PyYAML、Git。終了コード2なら differences または CHECK の内容を確認する。既存の変更を消したり設定を自動修正したりする処理は含まない。
+専用検査は空の環境から子シェルを作り、Humble と ~/ros2_ws/install/local_setup.bash だけを読み込む。親の .bashrc や環境設定、既存プロセスには変更を加えない。Python 3、python3-yaml、Git が必要。終了コード2なら differences または CHECK を確認する。
 
 ```bash
 cd ~/path_dry_ws/src/path_ladrc
 git pull --ff-only
-source /opt/ros/humble/setup.bash
-source ~/ros2_ws/install/local_setup.bash
-python3 inspect_current.py --workspace ~/ros2_ws
+bash inspect_robot_env.sh
 ```
+
+両パッケージの shell_prefix と prefix が一致し、differences が空か確認する。LD_LIBRARY_PATH 上の同名ライブラリ候補も表示する。これはパス検索の検査で、実際にロードしたファイルの証明ではない。元の端末には以前の優先順位が残る。元のシェルとの比較には python3 inspect_current.py --workspace ~/ros2_ws を使用できる。検査用の子シェルではZLAC環境変数を継承せず、元シェルに設定があればその名前を警告する。
 
 指定した実機ワークスペースで、hardwareとbringupのGit版、追跡ファイルの変更、確認済み5ファイルのSHA-256、install側のlaunch・URDF・YAML、共有ライブラリのSHA-256と時刻、現在のシェルで優先されるパッケージと3個のZLAC環境変数を調べる。パッケージ検索は AMENT_PREFIX_PATH 内のマーカーを順に見る。shell_prefix が null なら検索元は未確認。既存プロセスの実行環境は読まない。ハッシュと時刻だけでは共有ライブラリがそのソースからビルドされたことを証明できない。未追跡ファイルは検査対象外。差分0も走行許可を意味しない。
 
@@ -47,3 +47,17 @@ python3 verify_capture.py ../zlac8015d_hardware
 ```
 
 左右順の反転、重複joint、両輪の不一致、古い観測・未来時刻、指令競合、独立停止の不成立、電流・速度異常、確定失敗、停止後の再始動禁止を検査する。verify_capture は合成ログを一時ディレクトリで生成し、3軌道で電流換算とESO照合を試験する。既存試行のファイルを更新しない。
+
+
+## 通信断と停止入力の確認項目
+
+この段階ではドライバ設定値を読み書きしない。以下は既存の設定エクスポート、銘板、対応する版の説明書から調べる項目である。CANopen通信説明 Version 1.08 と V4 Series Version 1.02 には差異があり、現機の版を確認する。
+
+|項目|確認する内容|
+|---|---|
+|1009h:00 / 100Ah:00|ハードウェア版とソフトウェア版|
+|2000h:00|ホストとの通信断保護時間。実設定、0の意味、監視を更新するフレーム、停止方法、復帰条件。PC側のfeedback_timeout_msとは独立|
+|2030h:01～03 / 2026h:03|外部停止入力の有効極性、割り当て、停止時の保持またはPWM遮断|
+|605Ah / 6085h|急停止オプションと減速設定。既存のon_activateは値の書き込みを要求するため、調査のために起動しない|
+
+参照資料は[メーカーのハードウェア説明書](https://www.zlingkj.com/Data/zlingkj/upload/file/20231229/ZLAC8015D%E4%BC%BA%E6%9C%8D%E8%BD%AE%E6%AF%82%E9%A9%B1%E5%8A%A8%E5%99%A8%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8CVersion%201.02-20231030.pdf)、第三者掲載の[CANopen V1.08](https://www.scribd.com/document/951244413/)と[V4 Series V1.02](https://www.scribd.com/document/1071151730/)。PCの送信停止と物理的なCAN断、他ノードが送信を続ける場合を区別する。未確認のまま駆動を許可しない。

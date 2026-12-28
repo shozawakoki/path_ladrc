@@ -50,12 +50,18 @@ def configuration(share):
                        'current_rate_limit_a_per_s','feedback_timeout_ms')})
 
 
-def audit(ws):
+def audit(ws, isolated=False):
     ws=ws.expanduser().resolve()
     changes=[]
     result=dict(workspace=str(ws),drive_enabled_by_this_tool=False,
                 shell_overrides={k:os.environ[k] for k in ENV if os.environ.get(k)},
                 source={},installed={},differences=changes)
+    if isolated:
+        result['inspection_scope']='isolated child only'
+        for key in ('AMENT_PREFIX_PATH','LD_LIBRARY_PATH','PYTHONPATH','CMAKE_PREFIX_PATH'):
+            if any('path_dry_ws' in Path(item).resolve().parts
+                   for item in os.environ.get(key,'').split(os.pathsep) if item):
+                changes.append('unexpected dry workspace in '+key)
     if result['shell_overrides']:
         changes.append('ZLAC environment overrides in this shell')
     for name in (HW,BR):
@@ -79,12 +85,21 @@ def audit(ws):
         selected=next((Path(p) for p in os.environ.get('AMENT_PREFIX_PATH','').split(os.pathsep)
                        if p and (Path(p)/'share/ament_index/resource_index/packages'/pkg).is_file()),None)
         entry=dict(prefix=str(prefix),shell_prefix=str(selected) if selected else None)
+        if isolated and not selected:
+            changes.append('package marker missing '+pkg)
         if selected and selected.resolve()!=prefix.resolve():
             changes.append('shell overlay differs '+pkg)
         result['installed'][pkg]=entry
         if name==HW:
             lib=prefix/'lib/libzlac8015d_hardware.so'
             entry['so_sha256']=digest(lib)
+            if isolated:
+                candidates=[Path(p)/lib.name for p in os.environ.get('LD_LIBRARY_PATH','').split(os.pathsep)
+                            if p and (Path(p)/lib.name).is_file()]
+                entry['ld_path_candidates']=[str(p) for p in candidates]
+                if not candidates or candidates[0].resolve()!=lib.resolve():
+                    changes.append('check LD_LIBRARY_PATH hardware library')
+
             entry['source_newer_than_so']=None
             if not entry['so_sha256']:
                 changes.append('hardware library missing')
@@ -105,9 +120,10 @@ def audit(ws):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--workspace',type=Path,default=Path.home()/'ros2_ws')
+    p.add_argument('--isolated',action='store_true',help='require real package markers and library priority')
     args=p.parse_args()
     try:
-        output=audit(args.workspace)
+        output=audit(args.workspace,args.isolated)
         print(json.dumps(output,indent=2,ensure_ascii=False))
     except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError,
             ET.ParseError,yaml.YAMLError) as e:

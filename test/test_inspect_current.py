@@ -37,6 +37,25 @@ class InspectCurrent(unittest.TestCase):
                 result=inspect.audit(ws)
                 self.assertEqual(result['differences'],[])
                 self.assertEqual(result['installed'][inspect.PKG]['joints'][0]['commands'],['velocity'])
+                self.assertIn('package marker missing '+inspect.HW,
+                              inspect.audit(ws,True)['differences'])
+                prefixes=[]
+                for pkg in (inspect.HW,inspect.PKG):
+                    prefix=ws/'install'/pkg
+                    file=prefix/'share/ament_index/resource_index/packages'/pkg
+                    file.parent.mkdir(parents=True)
+                    file.touch()
+                    prefixes.append(str(prefix))
+                os.environ['AMENT_PREFIX_PATH']=os.pathsep.join(prefixes)
+                os.environ['LD_LIBRARY_PATH']=str(lib.parent)
+                self.assertEqual(inspect.audit(ws,True)['differences'],[])
+                dry=ws/'path_dry_ws/lib'
+                dry.mkdir(parents=True)
+                (dry/lib.name).write_text('dummy')
+                os.environ['LD_LIBRARY_PATH']=os.pathsep.join([str(dry),str(lib.parent)])
+                strict=inspect.audit(ws,True)['differences']
+                self.assertIn('unexpected dry workspace in LD_LIBRARY_PATH',strict)
+                self.assertIn('check LD_LIBRARY_PATH hardware library',strict)
                 other=ws/'other'
                 marker=other/'share/ament_index/resource_index/packages'/inspect.HW
                 marker.parent.mkdir(parents=True)
