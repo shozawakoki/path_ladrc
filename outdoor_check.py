@@ -9,8 +9,13 @@ from statistics import fmean
 import time
 from path_ladrc.orange import gga_quality
 from path_ladrc.storage import Log
+from indoor_check import values, TOPICS as INDOOR
+from path_ladrc.core import R, L
 
 TOPICS={'gga':'/gps_raw','imu':'/imu/spresense/inityaw','gps':'/odom/UM982'}
+
+
+FULL={**TOPICS,**INDOOR,'combine':'/odom/combine','ekf':'/fusion/odom'}
 
 
 def angle(raw, side, latitude):
@@ -55,6 +60,8 @@ def sample(key,m,local):
     if key=='gga':
         return local.decode(m.data)
     stamp=m.header.stamp
+    if key=='joint':
+        return dict(stamp_ns=stamp.sec*10**9+stamp.nanosec,**values(key,m))
     pose=m if key=='imu' else m.pose.pose
     q=pose.orientation
     norm=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w
@@ -71,9 +78,9 @@ def sample(key,m,local):
     return out
 
 
-def summary(folder,mode,seconds,distance):
+def summary(folder,mode,seconds,distance,topics=TOPICS):
     result={}
-    for k in TOPICS:
+    for k in topics:
         with (folder/(k+'.csv')).open() as file:
             rows=list(csv.DictReader(file))
         ts=[float(r['t']) for r in rows]
@@ -87,6 +94,13 @@ def summary(folder,mode,seconds,distance):
         if k!='gga':
             stamps=[int(r['stamp_ns']) for r in rows]
             result[k]['stamp_errors']=sum(b<=a for a,b in zip(stamps,stamps[1:]))+int(stamps[0]<=0)
+        if k=='joint':
+            dr,dl=[R*(float(rows[-1][f])-float(rows[0][f])) for f in ('posR','posL')]
+            result[k].update(right_m=dr,left_m=dl,signed_center_m=(dr+dl)/2,
+                             yaw_change_deg=math.degrees((dr-dl)/L),effort_unit='unverified')
+            if mode=='straight':
+                result[k]['error_m']=(dr+dl)/2-distance
+            continue
         if k=='imu':
             h=[float(r['yaw_rad']) for r in rows]
             result[k]['yaw_change_deg']=math.degrees(math.fsum(
@@ -133,7 +147,7 @@ def record(a):
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from std_msgs.msg import String
-    from sensor_msgs.msg import Imu
+    from sensor_msgs.msg import Imu, JointState
     from nav_msgs.msg import Odometry
     rclpy.init(args=[])
     node=Node('outdoor_check',enable_rosout=False,start_parameter_services=False)
@@ -155,22 +169,25 @@ def record(a):
         if start is not None and now-start<=a.seconds:
             log.put(k,dict(t=now-start,rx_ns=node.get_clock().now().nanoseconds,**row))
     try:
-        for k,typ in [('gga',String),('imu',Imu),('gps',Odometry)]:
-            node.create_subscription(typ,TOPICS[k],lambda m,k=k:receive(k,m),qos_profile_sensor_data)
+        topics=FULL if a.wheels else TOPICS
+        print('Required inputs:',topics,flush=True)
+        for k in topics:
+            typ={'gga':String,'imu':Imu,'joint':JointState}.get(k,Odometry)
+            node.create_subscription(typ,topics[k],lambda m,k=k:receive(k,m),qos_profile_sensor_data)
         print('Waiting for GGA fix=4, UM982 and IMU. Keep stationary.',flush=True)
         deadline=time.monotonic()+90
         while rclpy.ok():
             rclpy.spin_once(node,timeout_sec=.05)
             now=time.monotonic()
-            if all(now-last.get(k,-1e9)<1 for k in TOPICS) and len(epochs)>=3:
+            if all(now-last.get(k,-1e9)<1 for k in topics) and len(epochs)>=3:
                 break
             if now>deadline:
                 raise TimeoutError(f'inputs={list(last)}, distinct consecutive fix epochs={len(epochs)}')
         if not rclpy.ok():
             return
-        cfg=dict(mode=a.mode,site='outdoor',shape=a.shape or a.mode,condition='handpush',
+        cfg=dict(mode=a.mode,site='outdoor',shape=a.shape or a.mode,condition='manual_wheels' if a.wheels else 'handpush',
                  root='~/ladrc_trials',trial=a.trial,seconds=a.seconds,distance=a.distance,
-                 topics=TOPICS,repos=[str(Path(__file__).resolve().parent),
+                 topics=topics,repos=[str(Path(__file__).resolve().parent),
                  '~/ros2_ws/src/orange2026B','~/ros2_ws/src/cxd5602pwbimu'])
         log=Log(cfg,None)
         local=Local()
@@ -182,7 +199,7 @@ def record(a):
             now=time.monotonic()
             if now>=next_check:
                 next_check=now+.5
-                for k,topic in TOPICS.items():
+                for k,topic in topics.items():
                     if node.count_publishers(topic)!=1 or now-last[k]>1.:
                         raise RuntimeError('missing, duplicated or stale '+topic)
         if rclpy.ok():
@@ -199,7 +216,7 @@ def record(a):
         if log:
             log.close(reason)
     if reason=='complete':
-        s=summary(log.dir,a.mode,a.seconds,a.distance)
+        s=summary(log.dir,a.mode,a.seconds,a.distance,topics)
         data=json.dumps(s,indent=2,allow_nan=False)
         (log.dir/'summary.json').write_text(data+'\n')
         print(data)
@@ -208,6 +225,7 @@ def record(a):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('mode',choices=['static','straight','turn','path'])
+    p.add_argument('--wheels',action='store_true',help='require encoder, odometry and EKF streams')
     p.add_argument('--trial',type=int,required=True)
     p.add_argument('--seconds',type=int,default=120)
     p.add_argument('--distance',type=float)
