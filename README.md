@@ -1,5 +1,7 @@
 # path_ladrc 実機検証準備版 v0.4.0
 
+[CAN受信状況の記録（指令送信なし）](CAN_OBSERVE.md)
+
 [現機版ZLACドライバでの電流指令検証（送信無効）](ZLAC_SHADOW.md)
 
 [屋内での専用電流モード検証（試行4、機器接続なし）](INDOOR_CURRENT.md)
