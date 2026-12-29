@@ -1,6 +1,7 @@
 import struct
 import unittest
-from can_config_read import FRAME, OBJECTS, request, parse_response, status_words, status_review
+from can_config_read import (FRAME, OBJECTS, CONFIG_KEYS, SAFETY_KEYS, request,
+                             parse_response, status_words, status_review, safety_summary)
 
 class ConfigTest(unittest.TestCase):
     def test_upload_only(self):
@@ -63,3 +64,34 @@ class ConfigTest(unittest.TestCase):
         self.assertIsNotNone(status_review({'words':status_words(0x00400027)}))
         self.assertIsNotNone(status_review({'words':status_words(0x00400007)}))
         self.assertEqual(status_review({'width_mismatch':True}),'statusword_unverified')
+
+    def test_safety_group(self):
+        self.assertEqual(len(CONFIG_KEYS),20)
+        self.assertEqual(len(SAFETY_KEYS),12)
+        self.assertEqual(set(CONFIG_KEYS)&set(SAFETY_KEYS),{(0x6041,0),(0x605a,0)})
+        for key in SAFETY_KEYS:
+            _,width,_=OBJECTS[key]
+            cmd={1:0x4f,2:0x4b,4:0x43}[width]
+            payload=struct.pack('<BHBI',cmd,*key,7)
+            self.assertEqual(parse_response(FRAME.pack(0x581,8,payload),*key)['value'],7)
+            with self.assertRaises(ValueError):
+                request(0x2000,9)
+
+    def test_safety_summary_not_permission(self):
+        o={OBJECTS[k][0]:{'value':0} for k in SAFETY_KEYS}
+        s=safety_summary(o)
+        self.assertIn('nonzero_documented_watchdog_time_not_confirmed',s['review'])
+        self.assertIn('estop_function_not_confirmed',s['review'])
+        o['communication_timeout_ms']['value']=500
+        o['input_x0_function']['value']=9
+        o['digital_input_levels']['value']=2
+        o['digital_input_polarity']['value']=1
+        s=safety_summary(o)
+        self.assertEqual(s['review'],[])
+        self.assertEqual(s['input_raw_bits'],[0,1])
+        self.assertEqual(s['input_polarity_raw_bits'],[1,0])
+        self.assertEqual(s['estop_function_candidates'],['X0'])
+        self.assertFalse(s['protection_verified'])
+        self.assertFalse(s['drive_permission'])
+        del o['io_estop_processing_raw']
+        self.assertIn('some_objects_unverified',safety_summary(o)['review'])

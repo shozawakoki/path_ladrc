@@ -31,6 +31,47 @@ for i, ident, left, right in [
     OBJECTS[(0x1a00+i,1)]=(f'tpdo{i}_left',4,left)
     OBJECTS[(0x1a00+i,2)]=(f'tpdo{i}_right',4,right)
 
+# Keep the original 20-object configuration query unchanged. The protection
+# group is a separate, explicit query; widths follow ZLAC8015D V1.08 and V4 V1.02.
+CONFIG_KEYS = tuple(OBJECTS)
+SAFETY_OBJECTS = {
+    (0x1009,0): ('hardware_version',2,None),
+    (0x100a,0): ('software_version',2,None),
+    (0x2000,0): ('communication_timeout_ms',2,None),
+    (0x2003,0): ('digital_input_levels',2,None),
+    (0x2030,1): ('digital_input_polarity',2,None),
+    (0x2030,2): ('input_x0_function',2,None),
+    (0x2030,3): ('input_x1_function',2,None),
+    (0x2026,3): ('io_estop_processing_raw',2,None),
+    (0x6085,1): ('quick_stop_left_ms',4,None),
+    (0x6085,2): ('quick_stop_right_ms',4,None),
+}
+OBJECTS.update(SAFETY_OBJECTS)
+SAFETY_KEYS = ((0x6041,0),(0x605a,0),*SAFETY_OBJECTS)
+
+
+def safety_summary(objects):
+    def value(name):
+        return objects.get(name,{}).get('value')
+    timeout=value('communication_timeout_ms')
+    functions=[value('input_x0_function'),value('input_x1_function')]
+    levels=value('digital_input_levels')
+    polarity=value('digital_input_polarity')
+    reasons=[]
+    if timeout is None or not 0<timeout<=32767:
+        reasons.append('nonzero_documented_watchdog_time_not_confirmed')
+    if 9 not in functions:
+        reasons.append('estop_function_not_confirmed')
+    if any(value(OBJECTS[k][0]) is None for k in SAFETY_KEYS):
+        reasons.append('some_objects_unverified')
+    return dict(communication_timeout_ms=timeout,
+                input_raw_bits=None if levels is None else [levels&1,(levels>>1)&1],
+                input_polarity_raw_bits=None if polarity is None else [polarity&1,(polarity>>1)&1],
+                estop_function_candidates=[f'X{i}' for i,v in enumerate(functions) if v==9],
+                io_estop_processing_raw=value('io_estop_processing_raw'),
+                quick_stop_ms=[value('quick_stop_left_ms'),value('quick_stop_right_ms')],
+                review=reasons, protection_verified=False, drive_permission=False)
+
 
 def request(index, sub):
     if (index,sub) not in OBJECTS:
@@ -122,7 +163,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--allow-read-requests',action='store_true',
                    help='explicitly allow SDO upload requests to node 1 via can0')
-    p.add_argument('--status-only',action='store_true',help='read only 6041:00 once')
+    group=p.add_mutually_exclusive_group()
+    group.add_argument('--status-only',action='store_true',help='read only 6041:00 once')
+    group.add_argument('--safety-only',action='store_true',help='read watchdog, stop input and version settings only')
     a=p.parse_args()
     if not a.allow_read_requests:
         p.error('requires --allow-read-requests (CAN transmission of read requests only)')
@@ -130,7 +173,9 @@ def main():
         datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     out.mkdir(parents=True)
     print('SDO UPLOAD ONLY; no settings written; drive state unknown.',out,flush=True)
-    data=dict(mode='sdo_upload_only', requests_sent=0, objects={}, responses=[], result='INCOMPLETE',
+    keys=SAFETY_KEYS if a.safety_only else ((0x6041,0),) if a.status_only else CONFIG_KEYS
+    data=dict(mode='sdo_upload_only', query='safety' if a.safety_only else 'status' if a.status_only else 'config',
+              requests_sent=0, objects={}, responses=[], result='INCOMPLETE',
               drive_state='not_verified',git=subprocess.run(['git','rev-parse','HEAD'],
                 cwd=Path(__file__).resolve().parent,capture_output=True,text=True).stdout.strip())
     try:
@@ -139,9 +184,8 @@ def main():
             bus.bind(('can0',))
             bus.settimeout(.05)
             receive(bus,time.monotonic()+.5)
-            for key,(name,_,expected) in OBJECTS.items():
-                if a.status_only and key!=(0x6041,0):
-                    continue
+            for key in keys:
+                name,_,expected=OBJECTS[key]
                 packet=request(*key)
                 if bus.send(packet)!=len(packet):
                     raise RuntimeError('partial SDO request')
@@ -168,6 +212,11 @@ def main():
             data['result']='CONFIG_READ_REVIEW'
     except (RuntimeError,ValueError,OSError,KeyboardInterrupt) as exc:
         data['error']=repr(exc)
+    if a.safety_only:
+        data['safety_settings']=safety_summary(data['objects'])
+        # Even complete readback cannot show the actual protective action.
+        if data['result']=='CONFIG_READ_COMPLETE':
+            data['result']='CONFIG_READ_REVIEW'
     s=json.dumps(data,indent=2)
     (out/'summary.json').write_text(s+'\n')
     print(s)
