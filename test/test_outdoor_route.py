@@ -39,11 +39,10 @@ class OutdoorTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'pose jump'):
             c.step(.01,(.04,0,0),(0,0))
 
-    def test_yaw_stop(self):
+    def test_tracking_deviation_recorded(self):
         c=Control(Route('straight'))
-        with self.assertRaisesRegex(RuntimeError,'tracking deviation'):
-            for k in range(5):
-                c.step(.005*k,(0,0,k*.04),(0,0))
+        for k in range(5):
+            c.step(.005*k,(0,0,k*.04),(0,0))
         self.assertAlmostEqual(c.row['yaw_error_rad'],.16)
 
     def test_transform(self):

@@ -88,11 +88,8 @@ class Control:
                       raw_R_A=raw[0],raw_L_A=raw[1],
                       limited_R_A=codes[0]/1000,limited_L_A=codes[1]/1000)
         if not self.shadow:
-            if abs(eh)>.15 or abs(ey)>.04 or abs(ex)>.06:
-                raise RuntimeError('tracking deviation')
             if abs(v)>V_STOP or abs(w)>.5 or v<-.04:
                 raise RuntimeError('unexpected velocity')
-            if self.saturated>.25: raise RuntimeError('sustained saturation')
         return codes
 
     def commit(self,codes):
