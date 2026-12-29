@@ -29,7 +29,7 @@ def groups(context):
                  parameters=[dict(input_topic='/imu/spresense/madgwick',
                                   output_topic='/imu/spresense/inityaw')]),
             Node(package='cxd5602pwbimu',executable='wheel_spimu_odom',
-                 parameters=[dict(odom_topic='/odom',imu_topic='/imu/spresense/inityaw',
+                 parameters=[dict(odom_topic=value('wheel_input'),imu_topic='/imu/spresense/inityaw',
                                   fused_odom_topic='/odom/wheel_spimu',scale_factor=1.0,
                                   publish_TF=False)])])
     if value('gnss')=='true':
@@ -47,6 +47,8 @@ def generate_launch_description():
         *(DeclareLaunchArgument(k,default_value='false',choices=['false','true'])
           for k in ['imu','gnss','combine','ekf']),
         DeclareLaunchArgument('imu_port',default_value='/dev/sensors/spresense_imu'),
+        DeclareLaunchArgument('wheel_input',default_value='/odom',
+                              choices=['/odom','/path_ladrc/wheel_odom']),
         DeclareLaunchArgument('wheel_scale',default_value='1.0',choices=['1.0'],
                               description='Fixed at 1.0 for this experiment'),
         OpaqueFunction(function=groups)])

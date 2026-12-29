@@ -17,18 +17,34 @@ TOPICS=dict(joint='/joint_states',ekf='/fusion/odom',gps='/odom/UM982',
 LIMIT=dict(joint=.12,ekf=.30,gps=.50,gga=.50,odom=.12,axle=.12)
 
 
-def config(trial):
+EXTRA=dict(wheel_imu='/odom/wheel_spimu',combine='/odom/combine')
+LIMIT.update(wheel_imu=.15,combine=.30)
+
+
+def axle_graph(node):
+    def listeners(topic):
+        return [x.node_name for x in node.get_subscriptions_info_by_topic(topic)
+                if x.node_name=='wheel_spimu_odom' and x.node_namespace=='/']
+    return (listeners(TOPICS['axle'])==['wheel_spimu_odom'] and
+            not listeners(TOPICS['odom']) and
+            [x.node_name for x in node.get_publishers_info_by_topic(TOPICS['axle'])]==['path_axle_check'])
+
+
+def config(trial,axle=False):
     base=Path(__file__).resolve().parent
     cfg=yaml.safe_load((base/'config/trial.yaml').read_text())
     cfg.update(site='online_static',mode='shadow',permit=False,side=1.,vmax=.2,wmax=.2,
                trial=trial,topics=TOPICS,diagnostic_only=True,ages=[.30,.50,.12],
                origin_policy='relative first sample per stream, no lever arm correction',
                repos=[str(base),'~/ros2_ws/src/orange2026B','~/ros2_ws/src/UM982-RTK-GPS-Library'])
+    if axle:
+        cfg.update(site='online_axle',topics={**TOPICS,**EXTRA},wheel_input=TOPICS['axle'])
     return cfg
 
 
 class Monitor:
     def __init__(self,c):
+        self.topics=c["topics"]
         self.route=Route('straight',.2,.2,1.)
         self.trial=Trial(self.route,c)
         self.bridge=WheelBridge(c['ages'])
@@ -67,7 +83,7 @@ class Monitor:
             if now<=prev or abs(now-prev-(mono-m))>25000000:
                 raise ValueError('clock discontinuity')
         self.last_tick=now,mono
-        self.waiting=[k for k in TOPICS if k not in self.stamps or
+        self.waiting=[k for k in self.topics if k not in self.stamps or
                       not 0<=now-self.stamps[k]<=LIMIT[k]*1e9]
         if self.fixes<3:
             self.waiting.append('RTK UTC')
@@ -92,7 +108,7 @@ class Monitor:
         r,l=command(self.hold.z,pose[2],self.route.at(0.))
         row.update(ros_ns=now,mono_ns=mono,ekf_new=int(new),hold_zero_input_R=r,
                    hold_zero_input_L=l,odom_diff_m=math.dist(rel['odom'][:2],rel['axle'][:2]))
-        for k in TOPICS:
+        for k in self.topics:
             row[k+'_age']=ages[k]
         return row
 
@@ -100,6 +116,7 @@ class Monitor:
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--trial',type=int,required=True)
+    p.add_argument('--axle',action='store_true',help='require dedicated wheel input to IMU fusion')
     a=p.parse_args()
     if a.trial<1 or os.getenv('ROS_DOMAIN_ID')!='92' or os.getenv('ROS_LOCALHOST_ONLY')!='1':
         p.error('positive trial and ROS_DOMAIN_ID=92 ROS_LOCALHOST_ONLY=1 required')
@@ -109,7 +126,7 @@ def main():
     from sensor_msgs.msg import JointState
     from std_msgs.msg import String
     from nav_msgs.msg import Odometry
-    c=config(a.trial)
+    c=config(a.trial,a.axle)
     mon=Monitor(c)
     rclpy.init(args=[])
     node=rclpy.create_node('path_online_shadow',enable_rosout=False,start_parameter_services=False)
@@ -131,8 +148,13 @@ def main():
         mono=time.monotonic_ns()
         if mono>=check:
             check=mono+1000000000
-            counts={k:node.count_publishers(t) for k,t in TOPICS.items()}
+            counts={k:node.count_publishers(t) for k,t in c['topics'].items()}
             graph_ok=min(counts.values())==1
+            if graph_ok and a.axle and not axle_graph(node):
+                graph_ok=False
+                if mon.start is not None:
+                    raise RuntimeError('wheel input changed')
+                print('Waiting for /path_axle_check -> /wheel_spimu_odom',flush=True)
             if node.count_publishers('/cmd_vel') or max(counts.values())>1:
                 raise RuntimeError('cmd_vel publisher or duplicate input '+str(counts))
             if mon.start is None:
@@ -151,7 +173,7 @@ def main():
             stats.append((row['dt'],row['t'],row['odom_diff_m'],
                           max(abs(row['hold_zero_input_'+k]) for k in 'RL')))
     try:
-        for k,t in TOPICS.items():
+        for k,t in c['topics'].items():
             typ=dict(joint=JointState,gga=String).get(k,Odometry)
             node.create_subscription(typ,t,lambda m,k=k:receive(k,m),qos_profile_sensor_data)
         steady=Clock(clock_type=ClockType.STEADY_TIME)
@@ -170,7 +192,7 @@ def main():
         if rclpy.ok():
             rclpy.shutdown()
     if reason=='complete':
-        report=dict(ticks=len(stats),Hz=(len(stats)-1)/stats[-1][1],
+        report=dict(axle_input_verified=a.axle,ticks=len(stats),Hz=(len(stats)-1)/stats[-1][1],
                     max_dt_ms=max(x[0] for x in stats)*1000,
                     max_latest_odom_delta_m=max(x[2] for x in stats),
                     peak_hold_zero_input_A=max(x[3] for x in stats))

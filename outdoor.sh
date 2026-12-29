@@ -15,11 +15,12 @@ exec /usr/bin/env -i HOME="$HOME" USER="${USER:-$(id -un)}" LANG=C.UTF-8 \
     shift
     test -f examples/log_position.py || { echo "Run in the local UM982 repository"; exit 2; }
     exec python3 examples/log_position.py "$@" ;;
+  axle-sensors) exec ros2 launch "$root/launch/orange_sensors.launch.py" imu:=true gnss:=true combine:=true ekf:=true wheel_input:=/path_ladrc/wheel_odom ;;
   wheel-sensors) exec ros2 launch "$root/launch/orange_sensors.launch.py" imu:=true gnss:=true combine:=true ekf:=true ;;
   probe) cd "$root"; exec python3 -c "from path_ladrc.probe import main; main()" --seconds 15 ;;
   sensors) exec ros2 launch "$root/launch/handpush.launch.py" ;;
   static|straight|turn|path) exec python3 "$root/outdoor_check.py" "$@" ;;
   topics) exec ros2 topic list -t ;;
-  *) echo "Choose receiver, sensors, wheel-sensors, probe, topics, static, straight, turn or path"; exit 2 ;;
+  *) echo "Choose receiver, sensors, wheel-sensors, axle-sensors, probe, topics, static, straight, turn or path"; exit 2 ;;
  esac
 ' bash "$here" "$@"
