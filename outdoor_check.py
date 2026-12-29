@@ -87,7 +87,7 @@ def epoch_stats(rows):
     valid=[r for r in rows if r['east_m'] not in (None,'') and r['north_m'] not in (None,'')]
     utc=[r['utc'] for r in valid if r['utc']]
     coords=[(r['east_m'],r['north_m']) for r in valid]
-    return dict(fix4_fraction=sum(r['fix']=='4' for r in rows)/len(rows),
+    return dict(fix4_fraction=sum(str(r['fix'])=='4' for r in rows)/len(rows),
                 usable_fix4=len(valid),distinct_fix_epochs=len(set(utc)),
                 missing_utc=len(valid)-len(utc),utc_examples=list(dict.fromkeys(utc))[:3],
                 repeated_utc_pairs=sum(a==b for a,b in zip(utc,utc[1:])),
@@ -151,7 +151,7 @@ def summary(folder,mode,seconds,distance,topics=TOPICS,diagnostic=False):
         result['diagnostic_only']=True
         result['review']='GNSS freshness unverified. Do not use for calibration or driving.'
     if result['gga']['usable_fix4']!=result['gga']['n'] or any(
-            v.get('warning') or v.get('stamp_errors') for v in result.values()):
+            result[k].get('warning') or result[k].get('stamp_errors') for k in topics):
         result.setdefault('review','Check fix quality, coordinates and sensor stamps before use')
     return result
 
