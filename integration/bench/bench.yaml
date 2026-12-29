@@ -1,0 +1,5 @@
+/axle_memory/controller_manager:
+  ros__parameters:
+    update_rate: 200
+    current_replay:
+      type: axle_current_bench/ReplayController

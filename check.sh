@@ -8,6 +8,8 @@ g++ -std=c++17 -Wall -Wextra -Werror test/gate.cpp -o "$tmp/gate"
 "$tmp/gate"
 g++ -std=c++17 -Wall -Wextra -Werror test/port.cpp -o "$tmp/port"
 "$tmp/port"
+g++ -std=c++17 -Wall -Wextra -Werror -Iintegration -Iintegration/bench test/bench.cpp -o "$tmp/bench"
+"$tmp/bench"
 python3 simulate.py "$tmp/bridged" --stride 20
 for trial in "$tmp"/bridged/synthetic/*/flat/auto_*; do
   python3 -c 'from path_ladrc.replay import main; main()' "$trial"

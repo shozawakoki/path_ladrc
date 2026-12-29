@@ -1,0 +1,3 @@
+<library path="axle_memory">
+  <class name="axle_current_bench/ReplayController" type="axle_bench::ReplayController" base_class_type="controller_interface::ControllerInterface"/>
+</library>

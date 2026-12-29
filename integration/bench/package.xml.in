@@ -1,0 +1,12 @@
+<package format="3">
+  <name>axle_current_bench</name><version>0.1.0</version>
+  <description>Memory-only current mode replay</description>
+  <maintainer email="maintainer@example.invalid">Lab</maintainer>
+  <license>Proprietary</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>hardware_interface</depend><depend>controller_interface</depend>
+  <depend>pluginlib</depend><depend>rclcpp</depend>
+  <exec_depend>controller_manager</exec_depend><exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
