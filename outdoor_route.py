@@ -162,7 +162,16 @@ def run(a):
             if log.err:
                 info.update(result='LOG_ERROR',log_error=str(log.err))
             (log.dir/'summary.json').write_text(json.dumps(info,indent=2))
-            print(info['result'],reason,info.get('stop',{}))
+            print(info['result'],reason,info.get('stop',{}),flush=True)
+            if not log.err:
+                try:
+                    from field_checks import check
+                    result=check(log.dir)
+                    print('Checks:',log.dir/'checks.json','ticks',result['ticks'],
+                          'sent',result['sent_ticks'],'Hz',result.get('control_Hz'),
+                          'yaw peak [deg]',result['peaks'].get('yaw_deg'))
+                except Exception as err:
+                    print('Postprocessing failed; raw data retained:',repr(err))
     return log.dir
 
 

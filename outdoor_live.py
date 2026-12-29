@@ -13,6 +13,7 @@ import threading
 import time
 
 from courtyard_ekf import FixGate
+from field_checks import phase
 from indoor_line import Drive, request, current_packet, status_enabled, counters
 from outdoor_check import FULL, Local, sample
 from path_ladrc.core import H, local, velocity
@@ -43,6 +44,8 @@ class Sensors:
         self.pub=node.create_publisher(Odometry,AXLE,10)
         self.msg=Odometry
         self.latest={}
+        self.imu_angle=None
+        self.imu_total=0.
         self.gate=FixGate()
         self.geo=Local()
         self.bad=['discovery']
@@ -87,6 +90,12 @@ class Sensors:
             stamp=row['stamp_ns']
             if not self.latest.get(k,{}).get('stamp_ns',0)<stamp<=ns:
                 raise ValueError(k+' stamp')
+            if k=='imu':
+                angle=row['yaw_rad']
+                if self.imu_angle is not None:
+                    self.imu_total+=math.remainder(angle-self.imu_angle,math.tau)
+                self.imu_angle=angle
+                row=dict(row,unwrapped=self.imu_total)
             self.latest[k]=row
         except Exception as e:
             if self.active or self.log.err:
@@ -103,6 +112,7 @@ class Sensors:
         if self.error: raise RuntimeError(self.error)
         if bad or self.bad or time.monotonic()-self.checked>.75:
             raise RuntimeError('inputs '+str(bad+self.bad))
+        self.diagnostic=(rows['imu']['unwrapped'],rows['gga']['fix'],rows['gga']['satellites'])
         return ns,rows['ekf'],ages
 
     def publish(self,axle,ns,q):
@@ -205,7 +215,10 @@ class Outdoor(Drive):
             self.wait(due)
             now=time.monotonic()
             ns,r,ages=self.sensors.snapshot()
+            imu,fix_type,sv=self.sensors.diagnostic
+            enc=self.feedback.axle.h
             if previous is None:
+                imu0,enc0=imu,enc
                 start=due=now
                 info.update(start_ns=ns,start_elapsed=now-self.origin)
             elif abs((ns-previous)*1e-9-(now-last))>.005:
@@ -225,7 +238,10 @@ class Outdoor(Drive):
                 if time.monotonic()-now>.005: raise RuntimeError('late calculation')
                 self.send(c.driver.packet(codes))
                 c.commit(codes)
+            di,de=math.degrees(imu-imu0),math.degrees(enc-enc0)
             self.log.put('samples',dict(**c.row,ros_ns=ns,sent=int(send),new_fix=int(new),
+                segment=phase(c.route,t),imu_delta_deg=di,encoder_delta_deg=de,
+                imu_minus_encoder_deg=di-de,fix_type=fix_type,satellites=sv,
                 ekf_stamp_ns=r['stamp_ns'],meas_R_A=self.data['current'][1][0],
                 meas_L_A=self.data['current'][1][1],posR=self.feedback.position[0],
                 posL=self.feedback.position[1],**{k+'_age':v for k,v in ages.items()},

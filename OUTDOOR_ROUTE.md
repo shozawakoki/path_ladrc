@@ -73,3 +73,28 @@ plot_outdoor_route
 ```
 
 overview.png と実機autoの metrics.csv を同じフォルダに保存。理想経路と車軸中点EKFを使い、既存の evaluate_trial で評価。手動基準不要。中止はABORT。模擬・shadowを実機評価に混ぜない。開始前に中止してsamples.csvがない場合はsummary.jsonを確認。
+
+## 10 m専用コマンドと同時計測
+
+端末1と2は上記と同じ。端末3は field10.sh がHumble、ros2_ws、ローカルドメイン92を設定する。実験用センサーの他に従来モータlaunchや別のCAN書き込みプログラムを起動しない。開始地点と前方を地上標示に合わせる。0.3 mや1 mの設定と混同しないよう、以下は距離を10 mに固定している。
+
+```bash
+cd ~/path_dry_ws/src/path_ladrc
+bash field10.sh straight --trial 1
+bash field10.sh square --trial 1
+```
+
+上記は模擬。--shadow なら実センサーで静止・無送信。実機の書式は次の2通り。DXとDYは確認したEKF出力点の車体前方・左方変位[m]。室内での姿勢逸脱が未解決のため、設定と挙動を確認してから一度に一方だけ実行する。経路間の自動切替なし。
+
+```bash
+bash field10.sh straight --trial 1 --condition flat --arm --ekf-offset "${DX:?}" "${DY:?}"
+```
+
+```bash
+bash field10.sh square --trial 1 --condition flat --arm --ekf-offset "${DX:?}" "${DY:?}"
+```
+
+各試行の開始時に経路名、距離、電流上限を含む表示文字列を入力する。入力待ちの後に GO の確認がある。走行中の追加計測に別の端末は不要。samples.csv は各制御周期の最新値を使用する。imu_delta_deg と encoder_delta_deg は開始時からの累積角で、計測時刻のずれを含む。imu_minus_encoder_deg はその差。fix_type と satellites はGGAの測位品質と衛星数。GNSSの実効距離倍率・アンテナ位置の自動校正は行わない。
+
+停止後に checks.json と segments.csv を自動作成する。後者は計算行がある区間だけ出力する。line1～4、turn1～4、hold の単位で偏差・周期・入力経過時間・電流の最大絶対値を確認できる。checks.json は符号付きピークとその時刻、更新頻度、最大間隔、RTK FIX率、停止状態を収録。中断時は保存済み行の範囲のみで、異常判定時の値は summary.json も確認する。模擬やshadowの仮想指令を送信済み電流に含めない。走行評価のRMSEは既存のMATLABを使用する。
+再集計には python3 field_checks.py 試行フォルダ を使う。試行フォルダのパスは開始時と集計後に表示する。
