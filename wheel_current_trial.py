@@ -89,6 +89,7 @@ def check_configuration(objects):
 
 
 class Trial:
+    max_speed = MAX_SPEED
     def __init__(self, bus):
         self.bus=bus
         self.origin=time.monotonic()
@@ -124,7 +125,7 @@ class Trial:
             value,_=self.feedback.feed(kind,r,l,int(now*1e9))
             self.data[kind]=(now,value)
             if self.driving and not cleanup:
-                if kind=='velocity' and max(map(abs,value))>=MAX_SPEED:
+                if kind=='velocity' and max(map(abs,value))>=self.max_speed:
                     raise RuntimeError('bench overspeed')
                 if kind=='current' and max(map(abs,value))>=8:
                     raise RuntimeError('current limit reached')
@@ -161,7 +162,7 @@ class Trial:
         for kind,limit in AGE.items():
             if kind not in self.data or not 0<=now-self.data[kind][0]<=limit:
                 raise RuntimeError(kind+' feedback stale')
-        if max(map(abs,self.data['velocity'][1])) >= (REST_SPEED if stationary else MAX_SPEED):
+        if max(map(abs,self.data['velocity'][1])) >= (REST_SPEED if stationary else self.max_speed):
             raise RuntimeError('wheel speed outside test limit')
         if max(map(abs,self.data['current'][1]))>=8:
             raise RuntimeError('actual current outside limit')

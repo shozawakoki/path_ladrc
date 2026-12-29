@@ -143,6 +143,8 @@ class Sensors:
 
 
 class Outdoor(Drive):
+    # Wheel angular speed limit for the 1 m/s outdoor profile.
+    max_speed = 1.30 / 0.064
     closing=False
     count=0
 

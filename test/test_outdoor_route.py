@@ -72,6 +72,6 @@ class OutdoorTest(unittest.TestCase):
                 with (p/(key+'.csv')).open() as f:
                     rows=list(csv.DictReader(f))
                 self.assertTrue(set(cols)<=rows[0].keys())
-            self.assertEqual(float(rows[-1]['t']),10.625)
+            self.assertAlmostEqual(float(rows[-1]['t']),5.565)
             self.assertTrue(all(r['sent']=='0' for r in rows))
             self.assertTrue(json.loads((p/'meta.json').read_text())['cfg']['synthetic'])

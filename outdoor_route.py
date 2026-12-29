@@ -7,6 +7,10 @@ import signal
 from pathlib import Path
 
 from antenna import OFFSET
+
+VMAX = 1.0
+WMAX = 0.2
+V_STOP = 1.20
 from indoor_line import Line
 from path_ladrc.core import H, B, Observer, Route, command, local, point, velocity
 from path_ladrc.storage import Log
@@ -86,7 +90,7 @@ class Control:
         if not self.shadow:
             if abs(eh)>.15 or abs(ey)>.04 or abs(ex)>.06:
                 raise RuntimeError('tracking deviation')
-            if abs(v)>.18 or abs(w)>.5 or v<-.04:
+            if abs(v)>V_STOP or abs(w)>.5 or v<-.04:
                 raise RuntimeError('unexpected velocity')
             if self.saturated>.25: raise RuntimeError('sustained saturation')
         return codes
@@ -119,10 +123,10 @@ def simulate(ctrl,log):
 def run(a):
     sim=not (a.arm or a.shadow)
     base=Path(__file__).resolve().parent
-    route=Route(a.route,.1,.2,a.side)
+    route=Route(a.route,VMAX,WMAX,a.side)
     cfg=dict(root=a.root,site=('synthetic_' if sim else 'outdoor_')+a.site,
              mode='shadow' if a.shadow else 'auto',synthetic=sim,shape=a.route,
-             condition=a.condition,trial=a.trial,side=a.side,vmax=.1,wmax=.2,
+             condition=a.condition,trial=a.trial,side=a.side,vmax=VMAX,wmax=WMAX,
              origin=[0,0,0] if sim else None,ekf_offset=a.ekf_offset or [0,0],
              ages=[.30,.50,.030],cap_A=8,slew=None,hold=5,period=H,
              repos=[str(base),'~/ros2_ws/src/orange2026B','~/ros2_ws/src/cxd5602pwbimu',
