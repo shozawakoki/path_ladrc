@@ -1,6 +1,8 @@
 """Optional sensor groups only. Do not start a second running instance."""
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from pathlib import Path
+import sys
+from launch.actions import ExecuteProcess, DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -32,6 +34,11 @@ def groups(context):
                  parameters=[dict(odom_topic=value('wheel_input'),imu_topic='/imu/spresense/inityaw',
                                   fused_odom_topic='/odom/wheel_spimu',scale_factor=1.0,
                                   publish_TF=False)])])
+    if value('experiment')=='true':
+        if value('gnss')=='true' or value('ekf')=='true':
+            raise ValueError('experiment owns GNSS conversion and EKF')
+        script=Path(__file__).resolve().parents[1]/'courtyard_ekf.py'
+        actions.append(ExecuteProcess(cmd=[sys.executable,str(script)],output='screen'))
     if value('gnss')=='true':
         actions.append(Node(package='orange_gnss',executable='gnss_odom_publisher_ttyUSB'))
     if value('combine')=='true':
@@ -45,7 +52,7 @@ def groups(context):
 def generate_launch_description():
     return LaunchDescription([
         *(DeclareLaunchArgument(k,default_value='false',choices=['false','true'])
-          for k in ['imu','gnss','combine','ekf']),
+          for k in ['imu','gnss','combine','ekf','experiment']),
         DeclareLaunchArgument('imu_port',default_value='/dev/sensors/spresense_imu'),
         DeclareLaunchArgument('wheel_input',default_value='/odom',
                               choices=['/odom','/path_ladrc/wheel_odom']),
