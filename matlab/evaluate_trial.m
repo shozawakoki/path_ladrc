@@ -4,8 +4,17 @@ m=jsondecode(fileread(fullfile(dirName,'meta.json')));
 c=m.cfg;
 assert(strcmp(c.mode,'auto'),'manual/shadow cannot be used as driving results');
 if isfield(c,'synthetic') && c.synthetic, assert(allowSynthetic,'Synthetic'); end
-load(reference,'ref');
-assert(isequal(path_key(c,ref.source),ref.key),'reference mismatch');
+analytic=ismember(string(reference),["ideal-ekf","ideal-gps"]);
+if analytic
+    ref.source=char(extractAfter(string(reference),"ideal-"));
+    assert(numel(c.origin)==3 && all(isfinite(c.origin(:))));
+    offset=c.([ref.source '_offset']);
+    assert(numel(offset)==2 && all(isfinite(offset(:))));
+    reference=string(reference)+"/"+string(c.side)+"/"+string(c.vmax)+"/"+string(c.wmax);
+else
+    load(reference,'ref');
+    assert(isequal(path_key(c,ref.source),ref.key),'reference mismatch');
+end
 st=jsondecode(fileread(fullfile(dirName,'status.json')));
 out=table(string(c.site),string(c.shape),string(c.condition),c.trial,string(reference),...
     NaN,NaN,NaN,NaN,NaN,NaN,"NA",string(st.reason),...
@@ -27,7 +36,12 @@ p=sample(dirName,ref.source,{'x','y'},epoch,t,c.ages(1+strcmp(ref.source,'gps'))
 q=sample(dirName,'joint',{'right','left'},epoch,t,c.ages(3));
 v=.032*(q(:,1)+q(:,2)); w=.064/.354*(q(:,1)-q(:,2));
 [vd,wd,goal]=desired(c,t,N);
-out.Epath=sqrt(mean(path_distance(p(main,:),ref.P).^2));
+if analytic
+    d=ideal_distance(p(main,:),c.shape,c.side);
+else
+    d=path_distance(p(main,:),ref.P);
+end
+out.Epath=sqrt(mean(d.^2));
 out.Ev=sqrt(mean((v(main)-vd(main)).^2));
 out.Eomega=sqrt(mean((w(main)-wd(main)).^2));
 dist=vecnorm(p-goal,2,2);

@@ -30,14 +30,18 @@ class MemoryDrive:
         self.u=(0.,0.)
 
 
-def run(shape,root,mode,num,ideal,stride,hold=False):
+def run(shape,root,mode,num,ideal,stride,hold=False,short=False):
     c=yaml.safe_load((Path(__file__).parent/'config/trial.yaml').read_text())
     c.update(site='synthetic',trial=num,shape=shape,mode=mode,root=root,synthetic=True,
              permit=mode=='auto',vmax=1.,wmax=1.,cap=8.,slew=1000.,trip_a=9.,
              frame='simulation',origin=[0.,0.,0.],ekf_offset=[0.,0.],gps_offset=[0.,0.],
              ideal=ideal,stride=stride,hold=hold)
+    if short:
+        if shape!='straight' or mode!='auto' or ideal:
+            raise ValueError('short profile requires closed-loop straight simulation')
+        c.update(side=1.,vmax=.2,wmax=.2,cap=.5,slew=2.,site='synthetic_short')
     bridge=WheelBridge(c["ages"])
-    route=Route(shape)
+    route=Route(shape,c['vmax'],c['wmax'],c['side'])
     drive=MemoryDrive()
     ctl=Trial(route,c,drive if mode=='auto' else None)
     log=Log(c,route.T,offline=True)
@@ -86,7 +90,13 @@ if __name__=='__main__':
     parser.add_argument('--fixtures',action='store_true')
     parser.add_argument('--stride',type=int,choices=range(1,41),default=1)
     parser.add_argument("--hold",action="store_true")
+    parser.add_argument('--short',action='store_true',help='1 m, 0.2 m/s, 10 Hz poses, simulated current only')
     args=parser.parse_args()
+    if args.short:
+        if args.hold or args.fixtures or args.stride not in (1,20):
+            parser.error('short uses a fixed 10 Hz pose profile')
+        run('straight',args.root,'auto',1,False,20,short=True)
+        raise SystemExit(0)
     for name in ['straight','square','circle']:
         if args.fixtures:
             for n in [1,2]:
