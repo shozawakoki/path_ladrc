@@ -37,3 +37,14 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             receive(Bus(status),time.monotonic()+.1)
         self.assertIsNone(receive(Bus(status),time.monotonic()-1,(0x6041,0)))
+
+    def test_status_width(self):
+        for command,width in [(0x43,4),(0x47,3),(0x4f,1),(0x4b,2)]:
+            payload=struct.pack('<BHBI',command,0x6041,0,0x12340027)
+            result=parse_response(FRAME.pack(0x581,8,payload),0x6041,0)
+            if width==2:
+                self.assertEqual(result['value'],0x27)
+            else:
+                self.assertEqual(result['reported_bytes'],width)
+                self.assertEqual(result['raw_hex'],payload.hex(' '))
+                self.assertNotIn('value',result)

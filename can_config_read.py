@@ -54,12 +54,13 @@ def parse_response(raw,index,sub):
         raise ValueError('unsupported SDO response')
     size=4-((data[0]>>2)&3)
     if size!=OBJECTS[(index,sub)][1]:
-        raise ValueError('unexpected SDO value width')
+        return dict(width_mismatch=True,expected_bytes=OBJECTS[(index,sub)][1],
+                    reported_bytes=size,raw_hex=data.hex(' '),command=hex(data[0]))
     v=int.from_bytes(data[4:4+size],'little')
     return dict(value=v,hex=f'0x{v:0{size*2}x}')
 
 
-def receive(bus,deadline,key=None):
+def receive(bus,deadline,key=None,trace=None):
     while time.monotonic()<deadline:
         try:
             raw=bus.recv(72)
@@ -68,6 +69,8 @@ def receive(bus,deadline,key=None):
         if len(raw)!=FRAME.size:
             raise ValueError('unexpected frame size')
         ident,_,_=FRAME.unpack(raw)
+        if ident==0x581 and trace is not None:
+            trace.append(raw.hex(' '))
         if ident in CONTROL or (key is None and ident==0x581):
             raise RuntimeError('other control/SDO activity: '+hex(ident))
         if key is not None:
@@ -81,6 +84,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--allow-read-requests',action='store_true',
                    help='explicitly allow SDO upload requests to node 1 via can0')
+    p.add_argument('--status-only',action='store_true',help='read only 6041:00 once')
     a=p.parse_args()
     if not a.allow_read_requests:
         p.error('requires --allow-read-requests (CAN transmission of read requests only)')
@@ -88,7 +92,7 @@ def main():
         datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     out.mkdir(parents=True)
     print('SDO UPLOAD ONLY; no settings written; drive state unknown.',out,flush=True)
-    data=dict(mode='sdo_upload_only', requests_sent=0, objects={}, result='INCOMPLETE',
+    data=dict(mode='sdo_upload_only', requests_sent=0, objects={}, responses=[], result='INCOMPLETE',
               drive_state='not_verified',git=subprocess.run(['git','rev-parse','HEAD'],
                 cwd=Path(__file__).resolve().parent,capture_output=True,text=True).stdout.strip())
     try:
@@ -98,11 +102,13 @@ def main():
             bus.settimeout(.05)
             receive(bus,time.monotonic()+.5)
             for key,(name,_,expected) in OBJECTS.items():
+                if a.status_only and key!=(0x6041,0):
+                    continue
                 packet=request(*key)
                 if bus.send(packet)!=len(packet):
                     raise RuntimeError('partial SDO request')
                 data['requests_sent']+=1
-                answer=receive(bus,time.monotonic()+.35,key)
+                answer=receive(bus,time.monotonic()+.35,key,data['responses'])
                 if answer is None:
                     data['objects'][name]=dict(timeout=True)
                     raise RuntimeError('no response for '+name)
@@ -119,7 +125,9 @@ def main():
             any(data['counter_delta'][k]!=0 for k in ('rx_dropped','rx_errors','tx_errors'))):
             data['result']='CONFIG_READ_REVIEW'
         data['mismatches']=[k for k,v in data['objects'].items()
-                            if v.get('matches') is False or 'abort' in v]
+                            if v.get('matches') is False or 'abort' in v or v.get('width_mismatch')]
+        if data['mismatches']:
+            data['result']='CONFIG_READ_REVIEW'
     except (RuntimeError,ValueError,OSError,KeyboardInterrupt) as exc:
         data['error']=repr(exc)
     s=json.dumps(data,indent=2)
