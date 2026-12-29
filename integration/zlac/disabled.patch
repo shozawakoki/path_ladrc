@@ -1,0 +1,200 @@
+--- a/include/zlac8015d_hardware/zlac8015d_system.hpp
++++ b/include/zlac8015d_hardware/zlac8015d_system.hpp
+@@ -13,11 +13,14 @@
+ #include "hardware_interface/types/hardware_interface_type_values.hpp"
+ #include "rclcpp_lifecycle/node_interfaces/lifecycle_node_interface.hpp"
+ 
++#include "current_shadow.hpp"
++
+ namespace zlac8015d_hardware
+ {
+ 
+ class Zlac8015dSystemHardware : public hardware_interface::SystemInterface
+ {
++  zlac_shadow::Mode shadow_;
+ public:
+   hardware_interface::CallbackReturn on_init(
+     const hardware_interface::HardwareInfo & info) override;
+--- a/src/zlac8015d_system.cpp
++++ b/src/zlac8015d_system.cpp
+@@ -23,6 +23,8 @@
+ 
+ #include "rclcpp/rclcpp.hpp"
+ 
++static int shadow_blocked_write(int,const void*,size_t) { std::abort(); }
++
+ namespace zlac8015d_hardware
+ {
+ 
+@@ -91,6 +93,10 @@
+ hardware_interface::CallbackReturn Zlac8015dSystemHardware::on_init(
+   const hardware_interface::HardwareInfo & info)
+ {
++  if (hardware_interface::SystemInterface::on_init(info) != hardware_interface::CallbackReturn::SUCCESS)
++    return hardware_interface::CallbackReturn::ERROR;
++  return shadow_.init(info);
++#if 0  // Exclude the legacy path in this isolated build.
+   if (hardware_interface::SystemInterface::on_init(info) !=
+       hardware_interface::CallbackReturn::SUCCESS)
+   {
+@@ -468,11 +474,14 @@
+   }
+ 
+   return hardware_interface::CallbackReturn::SUCCESS;
++#endif
+ }
+ 
+ hardware_interface::CallbackReturn Zlac8015dSystemHardware::on_activate(
+   const rclcpp_lifecycle::State & /*previous_state*/)
+ {
++  return shadow_.activate();
++#if 0  // Exclude the legacy path in this isolated build.
+   struct sockaddr_can addr {};
+   struct ifreq ifr {};
+ 
+@@ -693,11 +702,14 @@
+   }
+ 
+   return hardware_interface::CallbackReturn::SUCCESS;
++#endif
+ }
+ 
+ hardware_interface::CallbackReturn Zlac8015dSystemHardware::on_deactivate(
+   const rclcpp_lifecycle::State & /*previous_state*/)
+ {
++  return shadow_.deactivate();
++#if 0  // Exclude the legacy path in this isolated build.
+   if (can_socket_ >= 0) {
+     send_zero_command();
+     std::this_thread::sleep_for(std::chrono::milliseconds(20));
+@@ -713,11 +725,14 @@
+   }
+ 
+   return hardware_interface::CallbackReturn::SUCCESS;
++#endif
+ }
+ 
+ std::vector<hardware_interface::StateInterface>
+ Zlac8015dSystemHardware::export_state_interfaces()
+ {
++  return shadow_.states();
++#if 0  // Exclude the legacy path in this isolated build.
+   std::vector<hardware_interface::StateInterface> state_interfaces;
+ 
+   for (std::size_t i = 0; i < info_.joints.size(); ++i) {
+@@ -741,11 +756,14 @@
+   }
+ 
+   return state_interfaces;
++#endif
+ }
+ 
+ std::vector<hardware_interface::CommandInterface>
+ Zlac8015dSystemHardware::export_command_interfaces()
+ {
++  return shadow_.commands();
++#if 0  // Exclude the legacy path in this isolated build.
+   std::vector<hardware_interface::CommandInterface> command_interfaces;
+ 
+   for (std::size_t i = 0; i < info_.joints.size(); ++i) {
+@@ -760,12 +778,15 @@
+   }
+ 
+   return command_interfaces;
++#endif
+ }
+ 
+ hardware_interface::return_type Zlac8015dSystemHardware::read(
+   const rclcpp::Time & /*time*/,
+   const rclcpp::Duration & /*period*/)
+ {
++  return hardware_interface::return_type::OK;
++#if 0  // Exclude the legacy path in this isolated build.
+   struct can_frame frame {};
+ 
+   const uint32_t tpdo0_id = 0x180u + node_id_;
+@@ -860,12 +881,31 @@
+   }
+ 
+   return hardware_interface::return_type::OK;
++#endif
+ }
+ 
+ hardware_interface::return_type Zlac8015dSystemHardware::write(
+   const rclcpp::Time & /*time*/,
+   const rclcpp::Duration & period)
+ {
++  return shadow_.write(period.seconds(), [this](double cmd_current_r,double cmd_current_l){
++  // ZLAC command convention on this robot: left sign is opposite to ROS-forward.
++  const int16_t cmd_l_ma = static_cast<int16_t>(
++    std::lround(clamp(-cmd_current_l * 1000.0, -30000.0, 30000.0)));
++  const int16_t cmd_r_ma = static_cast<int16_t>(
++    std::lround(clamp(cmd_current_r * 1000.0, -30000.0, 30000.0)));
++
++  // Verified RPDO0 current mapping:
++  // 6071h:01 left I16 + 6071h:02 right I16.
++  struct can_frame frame {};
++  frame.can_id = 0x200u + node_id_;
++  frame.can_dlc = 4;
++  std::memcpy(&frame.data[0], &cmd_l_ma, sizeof(cmd_l_ma));
++  std::memcpy(&frame.data[2], &cmd_r_ma, sizeof(cmd_r_ma));
++
++  return frame;
++  });
++#if 0  // Exclude the legacy path in this isolated build.
+   if (can_socket_ < 0) {
+     return hardware_interface::return_type::ERROR;
+   }
+@@ -885,7 +925,7 @@
+     frame.can_dlc = 4;
+     std::memcpy(frame.data, &combined_cmd, sizeof(combined_cmd));
+ 
+-    if (::write(can_socket_, &frame, sizeof(struct can_frame)) <= 0) {
++    if (shadow_blocked_write(can_socket_, &frame, sizeof(struct can_frame)) <= 0) {
+       return hardware_interface::return_type::ERROR;
+     }
+     return hardware_interface::return_type::OK;
+@@ -1358,7 +1398,7 @@
+       experimental_frame.can_dlc = 4;
+       std::memcpy(&experimental_frame.data[0], &left_ma, sizeof(left_ma));
+       std::memcpy(&experimental_frame.data[2], &right_ma, sizeof(right_ma));
+-      if (::write(can_socket_, &experimental_frame,
++      if (shadow_blocked_write(can_socket_, &experimental_frame,
+                   sizeof(experimental_frame)) <= 0)
+       {
+         return hardware_interface::return_type::ERROR;
+@@ -1871,7 +1911,7 @@
+   std::memcpy(&frame.data[0], &cmd_l_ma, sizeof(cmd_l_ma));
+   std::memcpy(&frame.data[2], &cmd_r_ma, sizeof(cmd_r_ma));
+ 
+-  if (::write(can_socket_, &frame, sizeof(struct can_frame)) <= 0) {
++  if (shadow_blocked_write(can_socket_, &frame, sizeof(struct can_frame)) <= 0) {
+     return hardware_interface::return_type::ERROR;
+   }
+ 
+@@ -1894,6 +1934,7 @@
+   }
+ 
+   return hardware_interface::return_type::OK;
++#endif
+ }
+ 
+ double Zlac8015dSystemHardware::compute_current_command(
+@@ -2566,7 +2607,7 @@
+ 
+   frame.can_dlc = 4;
+   std::memcpy(frame.data, &zero, sizeof(zero));
+-  ::write(can_socket_, &frame, sizeof(struct can_frame));
++  shadow_blocked_write(can_socket_, &frame, sizeof(struct can_frame));
+ 
+   left_ladrc_.last_current_cmd = 0.0;
+   right_ladrc_.last_current_cmd = 0.0;
+@@ -2593,7 +2634,7 @@
+   frame.can_dlc = static_cast<__u8>(data.size());
+   std::memcpy(frame.data, data.data(), data.size());
+ 
+-  return ::write(can_socket_, &frame, sizeof(struct can_frame)) > 0;
++  return shadow_blocked_write(can_socket_, &frame, sizeof(struct can_frame)) > 0;
+ }
+ 
+ }  // namespace zlac8015d_hardware
