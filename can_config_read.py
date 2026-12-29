@@ -12,7 +12,7 @@ from can_observe import FRAME, CONTROL, counters
 
 # Fixed node 1 and fixed read allowlist. Expected values from e18b84d.
 OBJECTS = {
-    (0x6041,0): ('statusword',2,None),
+    (0x6041,0): ('statusword',4,None),
     (0x6061,0): ('mode_display',1,4),
     (0x605a,0): ('quick_stop_option',2,6),
     (0x200f,0): ('command_update_mode',2,0),
@@ -39,6 +39,40 @@ def request(index, sub):
     return FRAME.pack(0x601,8,data)
 
 
+def status_words(value):
+    """Decode each 16-bit half independently; axis order is firmware-dependent."""
+    def decode(word):
+        masked=word&0x6f
+        if (word&0x4f)==0x40:
+            state='switch_on_disabled'
+        elif (word&0x4f)==0x00:
+            state='not_ready'
+        elif (word&0x4f)==0x08:
+            state='fault'
+        elif (word&0x4f)==0x0f:
+            state='fault_reaction_active'
+        else:
+            state={0x21:'ready_to_switch_on',0x23:'switched_on',
+                   0x27:'operation_enabled',0x07:'quick_stop_active'}.get(masked,'unknown')
+        return dict(hex=f'0x{word:04x}',cia402_state=state,
+                    bit2_operation_enabled=bool(word&4),bit3_fault=bool(word&8),
+                    bit5_raw=bool(word&0x20),bit13=bool(word&0x2000))
+    return dict(low16=decode(value&0xffff),high16=decode((value>>16)&0xffff),
+                axis_order='unverified')
+
+
+def status_review(answer):
+    if not answer or 'words' not in answer:
+        return 'statusword_unverified'
+    halves=[answer['words'][k] for k in ('low16','high16')]
+    if any(x['bit2_operation_enabled'] for x in halves):
+        return 'reported_operation_enabled_or_quick_stop'
+    if any(x['cia402_state'] not in ('switch_on_disabled','ready_to_switch_on','switched_on')
+           for x in halves):
+        return 'reported_state_requires_review'
+    return None
+
+
 def parse_response(raw,index,sub):
     if len(raw)!=FRAME.size:
         raise ValueError('unexpected frame size')
@@ -53,11 +87,15 @@ def parse_response(raw,index,sub):
     if data[0] not in (0x43,0x47,0x4b,0x4f):
         raise ValueError('unsupported SDO response')
     size=4-((data[0]>>2)&3)
+    v=int.from_bytes(data[4:4+size],'little')
     if size!=OBJECTS[(index,sub)][1]:
         return dict(width_mismatch=True,expected_bytes=OBJECTS[(index,sub)][1],
-                    reported_bytes=size,raw_hex=data.hex(' '),command=hex(data[0]))
-    v=int.from_bytes(data[4:4+size],'little')
-    return dict(value=v,hex=f'0x{v:0{size*2}x}')
+                    reported_bytes=size,raw_hex=data.hex(' '),command=hex(data[0]),
+                    reported_hex=f'0x{v:0{size*2}x}')
+    answer=dict(value=v,hex=f'0x{v:0{size*2}x}',reported_bytes=size,raw_hex=data.hex(' '))
+    if (index,sub)==(0x6041,0):
+        answer['words']=status_words(v)
+    return answer
 
 
 def receive(bus,deadline,key=None,trace=None):
@@ -115,8 +153,8 @@ def main():
                 data['objects'][name]=dict(index=hex(key[0]),sub=key[1],expected=expected,**answer)
                 if expected is not None:
                     data['objects'][name]['matches']=answer.get('value')==expected
-                if name=='statusword' and 'value' in answer:
-                    data['reported_status_bit2']=bool(answer['value']&4)
+                if name=='statusword':
+                    data['status_review']=status_review(answer)
             receive(bus,time.monotonic()+.2)
         after=counters('can0')
         data['counter_delta']={k:after[k]-v for k,v in before.items()}
@@ -126,7 +164,7 @@ def main():
             data['result']='CONFIG_READ_REVIEW'
         data['mismatches']=[k for k,v in data['objects'].items()
                             if v.get('matches') is False or 'abort' in v or v.get('width_mismatch')]
-        if data['mismatches']:
+        if data['mismatches'] or data.get('status_review'):
             data['result']='CONFIG_READ_REVIEW'
     except (RuntimeError,ValueError,OSError,KeyboardInterrupt) as exc:
         data['error']=repr(exc)
