@@ -45,11 +45,28 @@ def metrics(rows):
     return out
 
 
+def diagnostics(monitor,watch,seen,rows):
+    missing=[]
+    silent=[]
+    for topic in watch:
+        pubs=monitor.get_publishers_info_by_topic(topic)
+        if not pubs:
+            missing.append(topic)
+        elif seen[topic]==0:
+            silent.append(topic)
+    return dict(no_publisher=missing,no_data_yet=silent,
+                best_effort_total=dict(seen),
+                reliable_total={k:len(v) for k,v in rows.items()})
+
+
 def main():
     if os.getenv('ROS_DOMAIN_ID')!='92' or os.getenv('ROS_LOCALHOST_ONLY')!='1':
         raise SystemExit('use local domain 92')
     import rclpy
     from nav_msgs.msg import Odometry
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import JointState, Imu
+    from std_msgs.msg import String
     from try_navigation.ekf_myself_gps import ExtendedKalmanFilter
     rclpy.init(args=['--ros-args','-r','__node:=path_event_diagnostic','-r',
                      '/fusion/odom:='+EVENT,'-p','ekf_publish_TF:=false','--log-level','warn'])
@@ -57,13 +74,26 @@ def main():
     monitor=rclpy.create_node('path_event_monitor',use_global_arguments=False)
     node=None
     rows={k:[] for k in TOPICS}
+    watch={'/joint_states':JointState,'/path_ladrc/wheel_odom':Odometry,
+           '/imu/spresense/inityaw':Imu,'/odom/wheel_spimu':Odometry,
+           '/gps_raw':String,'/odom/UM982':Odometry,**dict.fromkeys(TOPICS.values(),Odometry)}
+    seen=dict.fromkeys(watch,0)
+    def count(topic):
+        seen[topic]+=1
     def take(k,m):
         s=m.header.stamp
         rows[k].append((time.monotonic_ns(),s.sec*10**9+s.nanosec))
     try:
         node=event_class(ExtendedKalmanFilter)()
         for k,topic in TOPICS.items():
-            monitor.create_subscription(Odometry,topic,lambda m,k=k:take(k,m),10)
+            sub=monitor.create_subscription(Odometry,topic,lambda m,k=k:take(k,m),10)
+            if sub.topic_name!=topic:
+                raise RuntimeError('unexpected remap '+topic+' -> '+sub.topic_name)
+        probes=[monitor.create_subscription(typ,topic,lambda m,t=topic:count(t),
+                                             qos_profile_sensor_data)
+                for topic,typ in watch.items()]
+        print('domain=92 localhost=1 RMW='+os.getenv('RMW_IMPLEMENTATION','default'),
+              'subscriptions=',[s.topic_name for s in probes],flush=True)
         executor=rclpy.executors.SingleThreadedExecutor()
         executor.add_node(node)
         executor.add_node(monitor)
@@ -71,6 +101,7 @@ def main():
         deadline=time.monotonic()+20
         start=None
         check=0
+        next_report=time.monotonic()+3
         while rclpy.ok():
             executor.spin_once(timeout_sec=.05)
             now=time.monotonic()
@@ -82,9 +113,18 @@ def main():
                 if start is not None and min(counts)<1:
                     raise RuntimeError('source lost')
             if start is None:
+                if now>=next_report or now>deadline:
+                    print(json.dumps(diagnostics(monitor,watch,seen,rows)),flush=True)
+                    next_report=now+5
                 if now>deadline:
-                    raise TimeoutError(str({k:len(v) for k,v in rows.items()}))
+                    for topic in (*TOPICS.values(),'/odom/UM982'):
+                        print(topic,[(x.node_name,x.topic_type,x.qos_profile.reliability.name)
+                                     for x in monitor.get_publishers_info_by_topic(topic)],flush=True)
+                    print('event input stamp_ns',node.last_input,'GPS received',node.GpsXY is not None,flush=True)
+                    raise SystemExit('Startup incomplete. No comparison recorded.')
                 if min(counts)==1 and all(len(v)>=10 for v in rows.values()):
+                    for sub in probes:
+                        monitor.destroy_subscription(sub)
                     start=time.monotonic_ns()
                     print('Recording 30 s',flush=True)
             elif time.monotonic_ns()-start>=30000000000:
