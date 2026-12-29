@@ -12,6 +12,7 @@ import struct
 import threading
 import time
 
+from antenna import AXLE_GPS, OFFSET
 from courtyard_ekf import FixGate
 from field_checks import phase
 from indoor_line import Drive, request, current_packet, status_enabled, counters
@@ -23,6 +24,14 @@ AXLE='/path_ladrc/wheel_odom'
 LIMIT=dict(imu=.03,ekf=.30,gps=.50,gga=.50,combine=.30,wheel_imu=.15,stats=5.)
 TOPICS={k:FULL[k] for k in LIMIT if k!='stats'}
 TOPICS['stats']='/path_ladrc/ekf_stats'
+TOPICS['gps_axle']=AXLE_GPS
+LIMIT['gps_axle']=LIMIT['gps']
+
+
+def check_geometry(stats):
+    if (stats.get('position_point')!='axle' or stats.get('gnss_offset_m')!=list(OFFSET)
+            or stats.get('gnss_topic')!=AXLE_GPS):
+        raise ValueError('GNSS geometry mismatch; restart courtyard-sensors')
 
 
 def graph(node):
@@ -31,6 +40,10 @@ def graph(node):
         bad.append('ownership')
     if not any(s.node_name=='wheel_spimu_odom' for s in node.get_subscriptions_info_by_topic(AXLE)):
         bad.append('wheel input')
+    def combines(topic):
+        return sum(s.node_name=='odom_combination' for s in node.get_subscriptions_info_by_topic(topic))
+    if combines(AXLE_GPS)!=1 or combines(TOPICS['gps']):
+        bad.append('GNSS axle remap')
     return bad
 
 
@@ -73,6 +86,7 @@ class Sensors:
                 stats=json.loads(m.data)
                 if stats['mode']!='no_geographic_exclusion':
                     raise ValueError('EKF mode')
+                check_geometry(stats)
                 n=stats['gps_update']
                 if self.updates is not None and n>self.updates:
                     self.last_update=ns
@@ -86,7 +100,8 @@ class Sensors:
                 self.fixes=self.fixes+1 if ok else 0
                 if not ok and self.active:
                     self.error='RTK '+self.gate.reason
-            self.log.put('ekf_map' if k=='ekf' else k,dict(rx_ns=ns,**row))
+            name={'ekf':'ekf_map','gps':'gps_antenna_map','gps_axle':'gps_axle_map'}.get(k,k)
+            self.log.put(name,dict(rx_ns=ns,**row))
             stamp=row['stamp_ns']
             if not self.latest.get(k,{}).get('stamp_ns',0)<stamp<=ns:
                 raise ValueError(k+' stamp')
@@ -311,9 +326,15 @@ def live(c,log,cfg,info):
 def convert_ekf(folder,cfg):
     if cfg['origin'] is None:
         return
-    with (folder/'ekf_map.csv').open() as src, (folder/'ekf.csv').open('x',newline='') as dst:
+    convert_stream(folder,'ekf_map','ekf',cfg['origin'],cfg['ekf_offset'])
+    if cfg.get('correction')=='before_fusion':
+        convert_stream(folder,'gps_axle_map','gps',cfg['origin'],(0,0))
+
+
+def convert_stream(folder,source,target,origin,offset):
+    with (folder/(source+'.csv')).open() as src, (folder/(target+'.csv')).open('x',newline='') as dst:
         w=csv.writer(dst)
         w.writerow(['stamp_ns','x','y','theta'])
         for row in csv.DictReader(src):
             pose=tuple(float(row[k]) for k in ('x','y','yaw_rad'))
-            w.writerow([row['stamp_ns'],*local(pose,cfg['origin'],cfg['ekf_offset'])])
+            w.writerow([row['stamp_ns'],*local(pose,origin,offset)])

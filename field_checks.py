@@ -76,6 +76,10 @@ def check(folder):
             out[topic]=dict(n=n,max_gap_ms=max_gap/1e6 if n>1 else None,
                             Hz=(n-1)*1e9/(prev-start) if prev>start else None)
             if topic=='gga': out[topic]['fix4_fraction']=fixed/n
+    if cfg.get('correction')=='before_fusion' and all(
+            (folder/name).is_file() for name in ('gps_antenna_map.csv','gps_axle_map.csv')):
+        from antenna import audit
+        out['antenna']=audit(folder)
     (folder/'checks.json').write_text(json.dumps(out,indent=2))
     if out['segments']:
         keys=sorted(set().union(*(d.keys() for d in out['segments'].values())))

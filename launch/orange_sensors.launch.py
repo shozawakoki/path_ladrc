@@ -42,7 +42,8 @@ def groups(context):
     if value('gnss')=='true':
         actions.append(Node(package='orange_gnss',executable='gnss_odom_publisher_ttyUSB'))
     if value('combine')=='true':
-        actions.append(Node(package='orange_gnss',executable='odom_combination'))
+        mapping=[('/odom/UM982','/path_ladrc/gnss_axle')] if value('experiment')=='true' else []
+        actions.append(Node(package='orange_gnss',executable='odom_combination',remappings=mapping))
     if value('ekf')=='true':
         actions.append(Node(package='try_navigation',executable='ekf_myself_gps',
                             parameters=[{'ekf_publish_TF':False}]))

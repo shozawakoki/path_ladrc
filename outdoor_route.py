@@ -6,6 +6,7 @@ import math
 import signal
 from pathlib import Path
 
+from antenna import OFFSET
 from indoor_line import Line
 from path_ladrc.core import H, B, Observer, Route, command, local, point, velocity
 from path_ladrc.storage import Log
@@ -30,6 +31,8 @@ def arguments(argv=None):
         p.error('specify verified EKF point relative to axle in m with --ekf-offset')
     if a.ekf_offset and not all(map(math.isfinite,a.ekf_offset)):
         p.error('invalid offset')
+    if a.ekf_offset and any(a.ekf_offset):
+        p.error('courtyard EKF already receives axle positions; use --ekf-offset 0 0')
     if not (a.arm or a.shadow) and a.ekf_offset:
         p.error('simulated observations are at the axle')
     return a
@@ -124,6 +127,8 @@ def run(a):
              ages=[.30,.50,.030],cap_A=8,slew=None,hold=5,period=H,
              repos=[str(base),'~/ros2_ws/src/orange2026B','~/ros2_ws/src/cxd5602pwbimu',
                     '~/ros2_ws/src/UM982-RTK-GPS-Library'])
+    if not sim:
+        cfg.update(gnss_antenna_offset_m=OFFSET,gps_offset=[0,0],correction='before_fusion')
     print('SIMULATION' if sim else ('NO CAN TX' if a.shadow else 'LIVE'),
           a.route,a.side,'m, T =',route.T,'s + 5 s',flush=True)
     if a.arm:

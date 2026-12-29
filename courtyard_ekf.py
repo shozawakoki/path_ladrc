@@ -1,5 +1,6 @@
 """Experiment-only adapter: no geographical exclusion, one update per new RTK fix."""
 import math
+from antenna import AXLE_GPS, OFFSET, axle_message
 import os
 import re
 import time
@@ -53,7 +54,7 @@ class FixGate:
         return 'fix' if 0<=now-stamp<=.3 else 'stale'
 
 
-def build(base,gps_base):
+def build(base,gps_base,*,publish_axle=False):
     class Experiment(base):
         def __init__(self):
             super().__init__()
@@ -101,6 +102,8 @@ def build(base,gps_base):
         def __init__(self,filter_node):
             self.ekf=filter_node
             super().__init__()
+            if publish_axle:
+                self.axle_pub=self.create_publisher(type(self.odom_msg),AXLE_GPS,10)
 
         def get_gps_data(self,msg):
             e=self.ekf
@@ -113,7 +116,11 @@ def build(base,gps_base):
                 e.gate.pending=None
                 e.gate.reason='no_conversion'
                 return
-            e.sensor_b_callback(self.odom_msg)
+            observation=self.odom_msg
+            if publish_axle:
+                observation=axle_message(observation)
+                self.axle_pub.publish(observation)
+            e.sensor_b_callback(observation)
             e.counts['fix_received']+=1
     return Experiment,Receiver
 
@@ -128,16 +135,17 @@ def main():
     from std_msgs.msg import String
     import json
     rclpy.init(args=['--ros-args','-p','ekf_publish_TF:=false','--log-level','warn'])
-    E,G=build(ExtendedKalmanFilter,GPSData)
+    E,G=build(ExtendedKalmanFilter,GPSData,publish_axle=True)
     e=E()
     g=G(e)
     pub=e.create_publisher(String,'/path_ladrc/ekf_stats',10)
     def report():
-        for t in ('/fusion/odom','/odom/UM982','/gps_raw','/odom/combine'):
+        for t in (AXLE_GPS,'/fusion/odom','/odom/UM982','/gps_raw','/odom/combine'):
             if e.count_publishers(t)>1:
                 raise RuntimeError('duplicate '+t)
         data=dict(mode='no_geographic_exclusion',gps_update=0,prediction_only=0)
         data.update(e.counts)
+        data.update(gnss_offset_m=OFFSET,position_point='axle',gnss_topic=AXLE_GPS)
         data['combine_rx_age_s']=None if e.last_combine is None else round(time.monotonic()-e.last_combine,3)
         msg=String()
         msg.data=json.dumps(data)

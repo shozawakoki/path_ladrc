@@ -51,11 +51,11 @@ python3 outdoor_route.py --route straight --side 0.3 --condition flat --shadow -
 
 ## 明示的に実機を許可する場合
 
-既存のGNSS倍率1.675、EKFの向きと距離尺度、車軸位置への補正有無を既知の移動と照合する。--ekf-offset は車軸中点からEKF出力点への前方・左方向変位[m]。補正済みと確認できた場合だけ 0 0。GNSSアンテナ変位を重ねて引かない。初期EKF姿勢と補正後の初期車軸中点で座標変換を固定する。地上標示へ機体を合わせ、後から最適位置合わせしない。短距離から順に確認し、各試行で状態、経路、停止結果を確認。次の例は確認後の書式。変数未設定では実行しない。
+既存のGNSS倍率1.675、EKFの向きと距離尺度、アンテナ方位と車体前方の一致を既知の移動と照合する。--ekf-offset は車軸中点からEKF出力点への前方・左方向変位[m]。実験版は補正済みなので 0 0 固定。GNSSアンテナ変位を重ねて引かない。初期EKF姿勢と補正後の初期車軸中点で座標変換を固定する。地上標示へ機体を合わせ、後から最適位置合わせしない。短距離から順に確認し、各試行で状態、経路、停止結果を確認。次の例は確認後の書式。
 
 ```bash
 python3 outdoor_route.py --route straight --side 0.3 --condition flat --trial 1 \
-  --ekf-offset "${DX:?verified forward offset}" "${DY:?verified left offset}" --arm
+  --ekf-offset 0 0 --arm
 ```
 
 --side 1、次に --side 10。正方形は --route square とし、旋回も短い辺から確認。--condition は flat, loaded, grass。--site は場所識別子。試行番号は --trial。表示された確認文字列を入力し、入力準備後30秒以内に GO で開始。1回限り。異常時は非常停止を優先。通常中断は端末3で Ctrl+C。ゼロ指令、無効化応答、静止、両軸無効を確認し、その後端末2、1を Ctrl+C。強制終了時にはソフト停止処理を保証できない。
@@ -64,7 +64,7 @@ python3 outdoor_route.py --route straight --side 0.3 --condition flat --trial 1 
 
 ## 解析
 
-保存先は ~/ladrc_trials/outdoor_場所/経路/条件/auto_試行番号_UTC/。shadowは別接頭辞、模擬は synthetic_場所。meta.json は設定、固定変換、Git情報。status.json は保存完了状態。summary.json は最後の計算値、停止理由、実機停止確認。samples.csv の t は制御開始からの単調時刻[s]、ros_ns はPC時刻、dtと各ageは秒。sent=1のみ送信済み。終端行は観測のみ。rx.csv と tx.csv はCAN記録（停止処理中の受信は除外）。joint.csv は速度[rad/s]、ekf_map.csv は変換前、ekf.csv は車軸中点、gps.csv はUM982変換出力、gga.csv は品質と相対位置。CAN受信時刻はPC受信処理時刻。生のGPSは車軸補正が未確定のため主評価に使わない。
+保存先は ~/ladrc_trials/outdoor_場所/経路/条件/auto_試行番号_UTC/。shadowは別接頭辞、模擬は synthetic_場所。meta.json は設定、固定変換、Git情報。status.json は保存完了状態。summary.json は最後の計算値、停止理由、実機停止確認。samples.csv の t は制御開始からの単調時刻[s]、ros_ns はPC時刻、dtと各ageは秒。sent=1のみ送信済み。終端行は観測のみ。rx.csv と tx.csv はCAN記録（停止処理中の受信は除外）。joint.csv は速度[rad/s]、ekf_map.csv は変換前、ekf.csv は車軸中点、gps.csv は実験座標系の補正済みGNSS、gga.csv は品質と相対位置。CAN受信時刻はPC受信処理時刻。主評価はEKF。
 
 MATLABでリポジトリの matlab フォルダから次を実行し、試行フォルダを選択する。
 
@@ -84,17 +84,26 @@ bash field10.sh straight --trial 1
 bash field10.sh square --trial 1
 ```
 
-上記は模擬。--shadow なら実センサーで静止・無送信。実機の書式は次の2通り。DXとDYは確認したEKF出力点の車体前方・左方変位[m]。室内での姿勢逸脱が未解決のため、設定と挙動を確認してから一度に一方だけ実行する。経路間の自動切替なし。
+上記は模擬。--shadow なら実センサーで静止・無送信。実機の書式は次の2通り。実験版では --ekf-offset 0 0 を使う。室内での姿勢逸脱が未解決のため、設定と挙動を確認してから一度に一方だけ実行する。経路間の自動切替なし。
 
 ```bash
-bash field10.sh straight --trial 1 --condition flat --arm --ekf-offset "${DX:?}" "${DY:?}"
+bash field10.sh straight --trial 1 --condition flat --arm --ekf-offset 0 0
 ```
 
 ```bash
-bash field10.sh square --trial 1 --condition flat --arm --ekf-offset "${DX:?}" "${DY:?}"
+bash field10.sh square --trial 1 --condition flat --arm --ekf-offset 0 0
 ```
 
 各試行の開始時に経路名、距離、電流上限を含む表示文字列を入力する。入力待ちの後に GO の確認がある。走行中の追加計測に別の端末は不要。samples.csv は各制御周期の最新値を使用する。imu_delta_deg と encoder_delta_deg は開始時からの累積角で、計測時刻のずれを含む。imu_minus_encoder_deg はその差。fix_type と satellites はGGAの測位品質と衛星数。GNSSの実効距離倍率・アンテナ位置の自動校正は行わない。
 
 停止後に checks.json と segments.csv を自動作成する。後者は計算行がある区間だけ出力する。line1～4、turn1～4、hold の単位で偏差・周期・入力経過時間・電流の最大絶対値を確認できる。checks.json は符号付きピークとその時刻、更新頻度、最大間隔、RTK FIX率、停止状態を収録。中断時は保存済み行の範囲のみで、異常判定時の値は summary.json も確認する。模擬やshadowの仮想指令を送信済み電流に含めない。走行評価のRMSEは既存のMATLABを使用する。
 再集計には python3 field_checks.py 試行フォルダ を使う。試行フォルダのパスは開始時と集計後に表示する。
+
+
+## 左アンテナの補正
+
+antenna.py の OFFSET は車軸中点から前方0 m（仮定）、左0.215 m。前後差があれば第1成分を修正し端末2と3を再起動する。実験版は変換後の /odom/UM982 の同じ観測の姿勢を使い、車体前方と一致する前提で、アンテナ位置から回転した変位を引く。地図上の補正は x に 0.215 sin θ を加え、y から 0.215 cos θ を引く。既存の位置変換倍率は変更せず、変位に再度掛けない。受信機内部の補正がないことと方位・座標軸の整合を現機で確認する。
+
+補正後の /path_ladrc/gnss_axle を odom_combination の初期位置に使用。同じ値を実験EKFに渡す。/odom/UM982 はそのまま残す。走行プログラムは /path_ladrc/ekf_stats の設定と購読先を照合する。旧版との混在を避けるため更新後は courtyard-sensors を再起動する。
+
+gps_antenna_map.csv と gps_axle_map.csv は地図座標の補正前後。checks.json の antenna は同じstamp_nsで対応付けた件数、距離範囲と補正計算残差。静止試験で距離が約0.215 m、残差が丸め誤差程度になることを確認する。物理的な取り付け方位はこの検査だけでは確認できない。旋回時はアンテナの円弧に比べて補正後の車軸位置の変動が小さいか確認する。旧ログの gps.csv は未補正のため混ぜない。
