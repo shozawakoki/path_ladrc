@@ -17,12 +17,32 @@ HEADER=','.join(['t','dt',*Target._fields,'x','y','theta','v','omega','xp','yp',
 
 
 class Line:
-    def __init__(self):
+    def __init__(self, *, direct_8a=False):
+        self.direct_8a=direct_8a
+        self.cap=8. if direct_8a else .5
+        self.slew=None if direct_8a else 2.
         self.last=None
         self.x=self.y=self.h=0.
         self.codes=(0,0)
         self.rows=[]
         self.saturated=0.
+
+    def quantize(self,raw,dt):
+        if len(raw)!=2 or not all(map(math.isfinite,raw)):
+            raise ValueError('invalid command')
+        clipped=tuple(max(-self.cap,min(self.cap,v)) for v in raw)
+        if self.direct_8a:
+            return tuple(round(1000*v) for v in clipped)
+        return slew_codes(self.codes,clipped,dt)
+
+    def packet(self,codes):
+        if not self.direct_8a:
+            return current_packet(codes)
+        r,l=codes
+        if any(type(v) is not int or abs(v)>8000 for v in (r,l)):
+            raise ValueError('outside indoor current limit')
+        from can_observe import FRAME
+        return FRAME.pack(0x201,4,struct.pack('<hh',-l,r))
 
     def tick(self,t,pos,q,angle,current=(None,None),ages=(None,)*4,guard=True):
         if not all(map(math.isfinite,(t,*pos,*q,angle))):
@@ -49,9 +69,8 @@ class Line:
         ref=ROUTE.at(t)
         raw=command(self.obs.z,self.h,ref)
         if not all(map(math.isfinite,raw)): raise ValueError('invalid command')
-        self.saturated=self.saturated+dt if max(map(abs,raw))>=.5 else 0.
-        clipped=tuple(max(-.5,min(.5,v)) for v in raw)
-        codes=slew_codes(self.codes,clipped,dt or H)
+        self.saturated=self.saturated+dt if max(map(abs,raw))>=self.cap else 0.
+        codes=self.quantize(raw,dt or H)
         v,w=velocity(*q)
         if guard:
             if abs(self.h)>.15 or abs(self.y)>.04 or abs(self.x-ref.x_ref)>.06:
@@ -189,7 +208,7 @@ class Drive(Trial):
                     line.rows.pop()  # the endpoint command was not transmitted
                     break
                 try:
-                    self.send(current_packet(codes))
+                    self.send(line.packet(codes))
                 except BaseException:
                     line.rows.pop()
                     raise
@@ -255,18 +274,21 @@ def main():
     modes.add_argument('--replay',type=Path)
     modes.add_argument('--shadow',action='store_true')
     modes.add_argument('--arm',action='store_true')
+    p.add_argument('--direct-8a',action='store_true',help='indoor only: +/-8 A with no software slew limit')
     p.add_argument('--trial',type=int,default=1)
     a=p.parse_args()
     if a.trial<1: p.error('trial')
     mode='auto' if a.arm else 'shadow' if a.shadow else 'replay' if a.replay else 'simulation'
-    if a.arm and input('Ground motion 0.30 m. Clear path, sole CAN writer, stop operator ready? Type LINE30: ')!='LINE30':
+    line=Line(direct_8a=a.direct_8a)
+    token='LINE30-8A' if a.direct_8a else 'LINE30'
+    print(f'Limit +/-{line.cap} A, slew {line.slew if line.slew is not None else "OFF"}',flush=True)
+    if a.arm and input(f'Ground motion 0.30 m. Clear path, sole CAN writer, stop operator ready? Type {token}: ')!=token:
         raise SystemExit('cancelled')
     out=Path.home()/'ladrc_trials/indoor_line'/mode/(f'{a.trial:03d}_'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
     out.mkdir(parents=True)
     print(mode,out,flush=True)
-    info=dict(mode=mode,T=ROUTE.T,hold=5,cap_A=.5,slew=2.,vmax=.1,side=.3,source=str(a.replay),
+    info=dict(mode=mode,T=ROUTE.T,hold=5,cap_A=line.cap,slew=line.slew,direct_8a=a.direct_8a,vmax=.1,side=.3,source=str(a.replay),
               git=revision(Path(__file__).resolve().parent),result='ABORTED')
-    line=Line()
     def abort(*_): raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,abort)
     try:
