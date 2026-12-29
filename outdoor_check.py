@@ -35,15 +35,16 @@ class Local:
     def decode(self,data):
         q=gga_quality(data)
         q.update(utc='',east_m=None,north_m=None)
+        if q['parsed']:
+            field=data.split('GGA:',1)[1].strip().split(',')[1].strip()
+            if field and field.replace('.','',1).isdigit() and len(field)<=18:
+                q['utc']=field
         if q['fix']!=4:
             return q
         try:
             f=data.split('GGA:',1)[1].strip().split(',')
             lat=angle(f[2],f[3],True)
             lon=angle(f[4],f[5],False)
-            if not f[1] or not math.isfinite(float(f[1])):
-                return q
-            q['utc']=f[1]
         except (IndexError,ValueError):
             return q
         if self.origin is None:
@@ -78,7 +79,22 @@ def sample(key,m,local):
     return out
 
 
-def summary(folder,mode,seconds,distance,topics=TOPICS):
+def ready(epochs,diagnostic):
+    return diagnostic or len(epochs)>=3
+
+
+def epoch_stats(rows):
+    valid=[r for r in rows if r['east_m'] not in (None,'') and r['north_m'] not in (None,'')]
+    utc=[r['utc'] for r in valid if r['utc']]
+    coords=[(r['east_m'],r['north_m']) for r in valid]
+    return dict(fix4_fraction=sum(r['fix']=='4' for r in rows)/len(rows),
+                usable_fix4=len(valid),distinct_fix_epochs=len(set(utc)),
+                missing_utc=len(valid)-len(utc),utc_examples=list(dict.fromkeys(utc))[:3],
+                repeated_utc_pairs=sum(a==b for a,b in zip(utc,utc[1:])),
+                coordinate_changes=sum(a!=b for a,b in zip(coords,coords[1:])))
+
+
+def summary(folder,mode,seconds,distance,topics=TOPICS,diagnostic=False):
     result={}
     for k in topics:
         with (folder/(k+'.csv')).open() as file:
@@ -107,9 +123,8 @@ def summary(folder,mode,seconds,distance,topics=TOPICS):
                 math.remainder(b-a,math.tau) for a,b in zip(h,h[1:])))
             continue
         if k=='gga':
-            valid=[r for r in rows if r['east_m'] and r['north_m']]
-            result[k].update(fix4_fraction=sum(r['fix']=='4' for r in rows)/len(rows),
-                usable_fix4=len(valid),distinct_fix_epochs=len({r['utc'] for r in valid}))
+            valid=[r for r in rows if r['east_m'] not in (None,'') and r['north_m'] not in (None,'')]
+            result[k].update(epoch_stats(rows))
             rows=valid
         fields=('east_m','north_m') if k=='gga' else ('x','y')
         points=[(float(r['t']),float(r[fields[0]]),float(r[fields[1]])) for r in rows]
@@ -132,11 +147,12 @@ def summary(folder,mode,seconds,distance,topics=TOPICS):
         result[k]['endpoint_displacement_m']=d
         if mode=='straight':
             result[k]['error_m']=d-distance
-    if result['gga']['distinct_fix_epochs']<2:
-        raise ValueError('insufficient distinct RTK fixed epochs')
+    if diagnostic or result['gga']['distinct_fix_epochs']<3 or result['gga']['missing_utc']:
+        result['diagnostic_only']=True
+        result['review']='GNSS freshness unverified. Do not use for calibration or driving.'
     if result['gga']['usable_fix4']!=result['gga']['n'] or any(
             v.get('warning') or v.get('stamp_errors') for v in result.values()):
-        result['review']='Check fix quality, coordinates and sensor stamps before use'
+        result.setdefault('review','Check fix quality, coordinates and sensor stamps before use')
     return result
 
 
@@ -155,6 +171,7 @@ def record(a):
     local=Local()
     last={}
     epochs=set()
+    recent=[]
     reason='interrupted'
     start=None
     def receive(k,m):
@@ -162,11 +179,19 @@ def record(a):
         last[k]=now
         row=sample(k,m,local)
         if k=='gga' and start is None:
-            if row['east_m'] is None:
+            recent.append(row)
+            if len(recent)>100:
+                recent.pop(0)
+            if row['east_m'] is None or not row['utc']:
                 epochs.clear()
             else:
                 epochs.add(row['utc'])
         if start is not None and now-start<=a.seconds:
+            if k=='gga':
+                recent.append(row)
+                if len(recent)>=100:
+                    print('GGA window',epoch_stats(recent),flush=True)
+                    recent.clear()
             log.put(k,dict(t=now-start,rx_ns=node.get_clock().now().nanoseconds,**row))
     try:
         topics=FULL if a.wheels else TOPICS
@@ -174,12 +199,19 @@ def record(a):
         for k in topics:
             typ={'gga':String,'imu':Imu,'joint':JointState}.get(k,Odometry)
             node.create_subscription(typ,topics[k],lambda m,k=k:receive(k,m),qos_profile_sensor_data)
-        print('Waiting for GGA fix=4, UM982 and IMU. Keep stationary.',flush=True)
+        print('STATIC DIAGNOSTIC ONLY. Waiting for streams.' if a.diagnostic else
+              'Waiting for GGA fix=4 and three distinct UTC values. Keep stationary.',flush=True)
+        report_at=time.monotonic()+5
         deadline=time.monotonic()+90
         while rclpy.ok():
             rclpy.spin_once(node,timeout_sec=.05)
             now=time.monotonic()
-            if all(now-last.get(k,-1e9)<1 for k in topics) and len(epochs)>=3:
+            stale=[k for k in topics if now-last.get(k,-1e9)>=1]
+            if now>=report_at:
+                print('stale',stale,'consecutive distinct UTC',len(epochs),
+                      'GGA window',epoch_stats(recent) if recent else {},flush=True)
+                report_at=now+5
+            if not stale and ready(epochs,a.diagnostic):
                 break
             if now>deadline:
                 raise TimeoutError(f'inputs={list(last)}, distinct consecutive fix epochs={len(epochs)}')
@@ -189,6 +221,9 @@ def record(a):
                  root='~/ladrc_trials',trial=a.trial,seconds=a.seconds,distance=a.distance,
                  topics=topics,repos=[str(Path(__file__).resolve().parent),
                  '~/ros2_ws/src/orange2026B','~/ros2_ws/src/cxd5602pwbimu'])
+        if a.diagnostic:
+            cfg.update(condition='static_diagnostic',diagnostic_only=True)
+        recent.clear()
         log=Log(cfg,None)
         local=Local()
         start=time.monotonic()
@@ -216,7 +251,7 @@ def record(a):
         if log:
             log.close(reason)
     if reason=='complete':
-        s=summary(log.dir,a.mode,a.seconds,a.distance,topics)
+        s=summary(log.dir,a.mode,a.seconds,a.distance,topics,a.diagnostic)
         data=json.dumps(s,indent=2,allow_nan=False)
         (log.dir/'summary.json').write_text(data+'\n')
         print(data)
@@ -225,12 +260,15 @@ def record(a):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('mode',choices=['static','straight','turn','path'])
+    p.add_argument('--diagnostic',action='store_true',help='static only, collect streams even without fresh GGA times')
     p.add_argument('--wheels',action='store_true',help='require encoder, odometry and EKF streams')
     p.add_argument('--trial',type=int,required=True)
     p.add_argument('--seconds',type=int,default=120)
     p.add_argument('--distance',type=float)
     p.add_argument('--shape',choices=['straight','square','circle'])
     a=p.parse_args()
+    if a.diagnostic and a.mode!='static':
+        p.error('--diagnostic is for stationary logging only')
     if a.trial<1 or a.seconds<15 or (a.mode=='straight' and not (a.distance and 0<a.distance<1e4)):
         p.error('positive trial, at least 15 seconds, straight requires --distance in m')
     if (a.mode=='path') != bool(a.shape):
