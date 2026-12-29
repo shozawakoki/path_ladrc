@@ -35,6 +35,52 @@ def packets(path, origin):
                 yield t, right*.001, -left*.001
 
 
+def metrics(rows,meta,route):
+    """Linear resampling on the 5 ms trial grid. Never extrapolate."""
+    from path_ladrc.core import H, velocity
+    if meta['result']!='COMPLETE':
+        return {'arrival':'ABORTED'}
+    data=[(r['t'],r['x'],r['y'],*velocity(r['qR'],r['qL'])) for r in rows]
+    end=meta.get('terminal_observation')
+    if end:
+        data.append(tuple(end[k] for k in ('t','x','y','v','omega')))
+    if (len(data)<2 or data[0][0]!=0 or any(not all(map(math.isfinite,r)) for r in data)
+            or any(not 0<b[0]-a[0]<=.020000001 for a,b in zip(data,data[1:]))):
+        return {'arrival':'NA','reason':'clock or gap'}
+    path=[]; ev=[]; ew=[]; hold=[]; tail=[]
+    j=0
+    start=arrival=None
+    for k in range(route.steps+1001):
+        t=k*H
+        if t>data[-1][0]: break
+        while data[j+1][0]<t: j+=1
+        a,b=data[j:j+2]
+        f=(t-a[0])/(b[0]-a[0])
+        x,y,v,w=[u+f*(z-u) for u,z in zip(a[1:],b[1:])]
+        dist=math.hypot(x-route.side,y)
+        if k<=route.steps:
+            ref=route.at(t)
+            path.append(math.hypot(x-max(0,min(route.side,x)),y))
+            ev.append(v-ref.v_ref)
+            ew.append(w-ref.omega_ref)
+        else:
+            hold.append(abs(v))
+            if k>route.steps+800: tail.append(dist)
+        if dist<=.05 and abs(v)<=.02 and abs(w)<=.05:
+            if start is None: start=k
+            if arrival is None and k-start>=200: arrival=start*H
+        else: start=None
+    def rms(v): return math.sqrt(sum(x*x for x in v)/len(v))
+    full=len(hold)==1000
+    result=dict(arrival='REACHED' if arrival is not None else 'DNF' if full else 'NA',
+                arrival_s=arrival,final_mean_mm=1000*sum(tail)/200 if len(tail)==200 else None,
+                final_samples=len(tail),hold_peak_abs_v_m_s=max(hold,default=None),
+                observed_tail_mean_mm=1000*sum(tail)/len(tail) if tail else None)
+    if len(path)==route.steps+1:
+        result.update(Epath_mm=1000*rms(path),Ev_m_s=rms(ev),Eomega_rad_s=rms(ew))
+    return result
+
+
 def report(root):
     meta = json.loads((root/'summary.json').read_text())
     if meta['mode'] != 'auto':
@@ -90,6 +136,7 @@ def report(root):
             tx_at_cap=runs([v[0] for v in tx[:-1]],high,dwell),
             sampled_measured_mean_at_cap_A=(sum(v*d for v,d,h in zip(meas,dwell,high) if h)/duration
                                              if duration else None))
+    result['indoor_metrics']=metrics(rows,meta,route)
     return result
 
 

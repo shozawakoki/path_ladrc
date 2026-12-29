@@ -17,7 +17,10 @@ HEADER=','.join(['t','dt',*Target._fields,'x','y','theta','v','omega','xp','yp',
 
 
 class Line:
-    def __init__(self, *, direct_8a=False):
+    def __init__(self, *, direct_8a=False, one_meter=False):
+        self.route=Route('straight',.10,1.,1.) if one_meter else ROUTE
+        self.end=self.route.T+5.
+        self.terminal=None
         self.direct_8a=direct_8a
         self.cap=8. if direct_8a else .5
         self.slew=None if direct_8a else 2.
@@ -66,7 +69,7 @@ class Line:
         pose=self.x,self.y,self.h
         prev=tuple(v*.001 for v in self.codes)
         if dt: self.obs.advance(pose,prev,dt)
-        ref=ROUTE.at(t)
+        ref=self.route.at(t)
         raw=command(self.obs.z,self.h,ref)
         if not all(map(math.isfinite,raw)): raise ValueError('invalid command')
         self.saturated=self.saturated+dt if max(map(abs,raw))>=self.cap else 0.
@@ -86,7 +89,7 @@ class Line:
 
 def simulate(line):
     q=pos=0.
-    for k in range(round(END/H)+1):
+    for k in range(round(line.end/H)+1):
         codes=line.tick(k*H,(pos,pos),(q,q),0.)
         a=18*codes[0]*.001
         pos+=H*(q+.5*H*a)
@@ -114,7 +117,7 @@ def replay(line,src):
         t=(ns-start)*1e-9
         line.tick(t,tuple(float(r['pos'+s]) for s in 'RL'),tuple(float(r['q'+s]) for s in 'RL'),
                   float(imu[j]['theta']),ages=(age,None,None,None),guard=False)
-        if t>=END: return
+        if t>=line.end: return
     raise ValueError('short replay')
 
 
@@ -204,20 +207,21 @@ class Drive(Trial):
                 if time.monotonic()-now>.005:
                     line.rows.pop()
                     raise RuntimeError('late calculation')
-                if t>=END:
-                    line.rows.pop()  # the endpoint command was not transmitted
+                if t>=line.end:
+                    row=dict(zip(HEADER.split(','),line.rows.pop()))
+                    line.terminal={k:row[k] for k in ('t','x','y','v','omega')}
                     break
                 try:
                     self.send(line.packet(codes))
                 except BaseException:
                     line.rows.pop()
                     raise
-                if not self.pending and t>=poll*.02 and t<END-.05:
+                if not self.pending and t>=poll*.02 and t<line.end-.05:
                     key=(0x2003 if poll%2==0 else 0x6041,0)
                     self.pending=(key,now)
                     self.send(request(*key))
                     poll+=1
-            if t>=END: break
+            if t>=line.end: break
             due+=H
             if due<=now: due=now+H
 
@@ -275,19 +279,20 @@ def main():
     modes.add_argument('--shadow',action='store_true')
     modes.add_argument('--arm',action='store_true')
     p.add_argument('--direct-8a',action='store_true',help='indoor only: +/-8 A with no software slew limit')
+    p.add_argument('--one-meter',action='store_true',help='1 m straight at 0.10 m/s')
     p.add_argument('--trial',type=int,default=1)
     a=p.parse_args()
     if a.trial<1: p.error('trial')
     mode='auto' if a.arm else 'shadow' if a.shadow else 'replay' if a.replay else 'simulation'
-    line=Line(direct_8a=a.direct_8a)
-    token='LINE30-8A' if a.direct_8a else 'LINE30'
+    line=Line(direct_8a=a.direct_8a,one_meter=a.one_meter)
+    token=('LINE100' if a.one_meter else 'LINE30')+('-8A' if a.direct_8a else '')
     print(f'Limit +/-{line.cap} A, slew {line.slew if line.slew is not None else "OFF"}',flush=True)
-    if a.arm and input(f'Ground motion 0.30 m. Clear path, sole CAN writer, stop operator ready? Type {token}: ')!=token:
+    if a.arm and input(f'Ground motion {line.route.side:.2f} m. Clear path, sole CAN writer, stop operator ready? Type {token}: ')!=token:
         raise SystemExit('cancelled')
     out=Path.home()/'ladrc_trials/indoor_line'/mode/(f'{a.trial:03d}_'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
     out.mkdir(parents=True)
     print(mode,out,flush=True)
-    info=dict(mode=mode,T=ROUTE.T,hold=5,cap_A=line.cap,slew=line.slew,direct_8a=a.direct_8a,vmax=.1,side=.3,source=str(a.replay),
+    info=dict(mode=mode,T=line.route.T,hold=5,cap_A=line.cap,slew=line.slew,direct_8a=a.direct_8a,vmax=.1,side=line.route.side,source=str(a.replay),
               git=revision(Path(__file__).resolve().parent),result='ABORTED')
     def abort(*_): raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,abort)
@@ -299,6 +304,7 @@ def main():
     except (Exception,KeyboardInterrupt) as exc:
         info['reason']=repr(exc)
     finally:
+        info['terminal_observation']=line.terminal
         save_csv(out/'samples.csv',HEADER,line.rows)
         if line.rows:
             info.update(ticks=len(line.rows),end_pose=[line.x,line.y,line.h],

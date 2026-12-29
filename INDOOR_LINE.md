@@ -89,3 +89,33 @@ CAN送信成功はOSの受付まで。実機の走行・停止距離、ROSタイ
 同値なので、上限付近で停止する可能性がある。静止のままの模擬試験では
 1.84秒で縦偏差停止し、直前の最大指令が4.422 Aに達する。
 0.8〜4 Aの同定範囲外の応答・実機の滑りや停止距離は未検証。
+
+## 1 m 直進の選択と記録の評価
+
+--one-meter を明示した場合に限り距離を1 mに変更する。
+目標最高速度0.10 m/s、T=18.750 s、保持5 s、合計23.750 s。
+並進速度監視0.18 m/sを維持。確認入力はLINE100、--direct-8a併用時は
+LINE100-8A。既存の30 cm試験の起動方法は変更なし。
+上記の共通環境・IMU起動と実機の安全確認を行い、以下を個別に実施する。
+
+```bash
+python3 indoor_line.py --one-meter --direct-8a --trial 3
+python3 indoor_line.py --one-meter --direct-8a --shadow --trial 3
+```
+
+静止中のshadowでは移動目標に対し仮想電流が飽和し得る。
+COMPLETEと送信ゼロ、センサの静止を確認後、実機走行は別起動する。
+
+```bash
+python3 indoor_line.py --one-meter --direct-8a --arm --trial 3
+```
+
+python3 indoor_line_report.py 試行ディレクトリ で indoor_metrics を確認する。
+走行[0,T]を5 ms刻みで線形補間し、有限直線への最短距離と
+エンコーダ由来のv、omegaのRMSEを計算。到達は終点距離50 mm以下、
+絶対速度0.02 m/s以下、絶対角速度0.05 rad/s以下が連続1秒成立した
+最初の区間の開始時刻。20 ms超の欠測は補間せずNA。中止はABORTED。
+終点距離平均は(T+4,T+5]の200点。未送信の終了周期の観測は
+summary.json の terminal_observation に保存する。旧版では最終点が欠けるため
+final_mean_mm は null、observed_tail_mean_mm は取得範囲だけの参考値。
+室内の推定位置に基づく指標であり、床上の実測距離とも照合する。
